@@ -139,9 +139,8 @@ API. Use it when you mainly want the history searchable.
 User and assistant turns, tool calls, tool output, timestamps and the working directory all carry
 over. These don't:
 
-- **Reasoning, mostly.** Codex stores it encrypted, usually with an empty plaintext summary. Any
-  text that can be recovered becomes plain text, because Claude `thinking` blocks need a signature
-  that can't be created.
+- **Model reasoning.** Codex reasoning records, including any summaries they contain, stay in the
+  source rollout. The assistant's visible replies carry over.
 - **Session details:** token accounting, rate-limit snapshots, sandbox and permission profiles,
   web-search result cards and compaction history.
 

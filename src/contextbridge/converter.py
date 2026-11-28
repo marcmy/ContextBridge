@@ -540,8 +540,7 @@ def provenance_banner(sess: dict, mode: str) -> str:
             f"Codex thread {sess['id']}, started {sess['ts'][:19]} "
             f"({sess['originator'] or 'codex'}).\n"
             f"Source rollout: {sess['path']}\n"
-            f"Mode: {mode}. Reasoning is not carried over — Codex stores it encrypted, "
-            f"and Anthropic thinking blocks require a signature that cannot be minted.")
+            f"Mode: {mode}. Reasoning is not carried over.")
 
 
 # ----------------------------------------------------------------------- conversion
@@ -561,7 +560,7 @@ class Converter:
         self.pending_calls: dict[str, str] = {}   # codex call_id -> claude toolu id
         self.open_tool_use: str | None = None     # toolu id awaiting a tool_result
         self.stats = {"user": 0, "assistant": 0, "tool_use": 0, "tool_result": 0,
-                      "reasoning_kept": 0, "reasoning_dropped": 0, "background": 0,
+                      "reasoning_dropped": 0, "background": 0,
                       "orphan_results": 0, "synthetic_results": 0}
 
     # -- envelope ----------------------------------------------------------------
@@ -708,17 +707,8 @@ class Converter:
                         self.emit_user(body, ts, meta=True)
 
             elif t == "reasoning":
-                # Codex reasoning lives in `encrypted_content`, an opaque OpenAI blob.
-                # It cannot become a Claude `thinking` block: those carry an
-                # Anthropic-issued `signature` that is verified on resume, and there
-                # is no way to mint one. Only the plaintext summary survives.
-                summary = " ".join(s.get("text", "") for s in (p.get("summary") or [])
-                                   if isinstance(s, dict)).strip()
-                if summary:
-                    self.stats["reasoning_kept"] += 1
-                    self.emit_assistant([{"type": "text", "text": f"_(codex reasoning)_ {summary}"}], ts)
-                else:
-                    self.stats["reasoning_dropped"] += 1
+                # A reasoning record's summary is model scratch work, not a visible reply.
+                self.stats["reasoning_dropped"] += 1
 
             elif t in ("function_call", "custom_tool_call"):
                 self.do_tool_call(p, ts)

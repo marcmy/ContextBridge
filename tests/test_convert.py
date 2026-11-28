@@ -124,17 +124,17 @@ class TestConvert(unittest.TestCase):
         self.assertEqual(converter.validate(out), [])
         self.assertEqual(conv.stats["orphan_results"], 1)
 
-    def test_reasoning_never_becomes_a_thinking_block(self):
-        # Anthropic thinking blocks carry a verified signature that cannot be minted.
+    def test_reasoning_summaries_are_excluded_but_visible_replies_transfer(self):
         conv, out = convert([
             ri({"type": "reasoning", "encrypted_content": "gAAAA...", "summary": []}),
             ri({"type": "reasoning", "encrypted_content": "gAAAA...",
                 "summary": [{"type": "summary_text", "text": "Checking the config."}]}),
+            ri({"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "Config updated."}]}),
         ])
         blocks = [b for r in out for b in r["message"]["content"]]
-        self.assertTrue(all(b["type"] != "thinking" for b in blocks))
-        self.assertEqual(conv.stats["reasoning_dropped"], 1)
-        self.assertEqual(conv.stats["reasoning_kept"], 1)
+        self.assertEqual(blocks, [{"type": "text", "text": "Config updated."}])
+        self.assertEqual(conv.stats["reasoning_dropped"], 2)
 
     def test_archive_mode_emits_no_tool_blocks(self):
         _, out = convert([
