@@ -95,6 +95,39 @@ class TestDiscovery(SandboxCase):
         self.assertIn("compressed request text", self.box.claude_humans(report.dest_id))
         self.assertEqual(self.get("codex", thread).state, SyncState.UNCHANGED)
 
+    def test_preview_recovers_when_codex_switches_a_listed_rollout_to_plain(self):
+        thread = self.thread(("already transferred", "first answer"))
+        plain = self.box.rollout_path(thread)
+        packed = plain.with_suffix(".jsonl.zst")
+        compress = converter._zstd().compress
+        packed.write_bytes(compress(plain.read_bytes()))
+        plain.unlink()
+        first = self.send(CODEX, thread, CLAUDE)
+
+        plain.write_bytes(converter.rollout_bytes(packed))
+        packed.unlink()
+        self.box.codex_turn(thread, "added while compressed", "second answer")
+        packed.write_bytes(compress(plain.read_bytes()))
+        plain.unlink()
+        session = self.get(CODEX, thread)
+        old_preview = self.app.plan(session, CLAUDE, self.options())
+        self.assertTrue(old_preview.can_execute, old_preview.blocked)
+
+        plain.write_bytes(converter.rollout_bytes(packed))
+        packed.unlink()
+        self.box.codex_turn(thread, "added in the plain rollout", "third answer")
+        with self.assertRaisesRegex(HandoffError, "changed since this preview"):
+            self.app.execute(old_preview)
+
+        preview = self.app.plan(session, CLAUDE, self.options())
+        self.assertTrue(preview.can_execute, preview.blocked)
+        self.assertEqual(preview.strategy, "append")
+        self.assertEqual(preview.source.path, plain)
+        report = self.app.execute(preview)
+        self.assertEqual(report.dest_id, first.dest_id)
+        self.assertEqual(self.box.claude_humans(first.dest_id),
+                         ["already transferred", "added while compressed", "added in the plain rollout"])
+
     def test_identical_titles_and_paths_are_separate_conversations(self):
         a = self.thread(("Fix the bug", "fixed one"))
         b = self.thread(("Fix the bug", "fixed two"))

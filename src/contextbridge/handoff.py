@@ -206,7 +206,7 @@ class HandoffEngine:
             raise HandoffError(f"This session is already in {target.label}.")
         options.validate()
         if source.provider is CODEX:
-            self.discovery.hydrate_codex(source)
+            source = self.discovery.codex_source_for_preview(source)
         assessment = self.lineage.assess(source, sessions, target)
         strategies = (self._codex_strategies(source, assessment, sessions)
                       if source.provider is CODEX
@@ -716,7 +716,11 @@ class HandoffEngine:
     def _check_not_stale(self, plan: HandoffPlan, sessions: dict) -> None:
         source = plan.source
         if source.path is not None and plan.source_state is not None:
-            if scan.file_state(Path(source.path)) != plan.source_state:
+            try:
+                current_state = scan.file_state(Path(source.path))
+            except FileNotFoundError:
+                current_state = None
+            if current_state != plan.source_state:
                 raise HandoffError("The source session changed since this preview. Preview again "
                                    "so the transfer covers its latest work.")
         if plan.dest_state is not None and plan.dest_path:

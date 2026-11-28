@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import converter
@@ -141,16 +142,16 @@ class Discovery:
                 out.append(session)
         return out
 
-    def _codex_raw(self, tid: str, path: Path, row: dict | None) -> dict:
+    def _codex_raw(self, tid: str, path: Path, rollouts: RolloutIndex) -> dict:
         summary = converter.summarize(path) or {}
         raw = {"path": path, "id": tid, "rollout_id": converter.rollout_id(path),
                "history_base": summary.get("history_base"),
                "forked_from": summary.get("forked_from") or "",
-               "cwd": converter.normalize_path(summary.get("cwd") or (row or {}).get("cwd") or ""),
+               "cwd": converter.normalize_path(summary.get("cwd") or ""),
                "ts": summary.get("ts") or "", "originator": summary.get("originator") or "",
                "first_user": summary.get("first_user") or "", "lines": summary.get("lines"),
                "internal": bool(summary.get("internal")), "round_trip": ""}
-        converter.resolve_lineage(raw, self.rollouts)
+        converter.resolve_lineage(raw, rollouts)
         return raw
 
     def _codex_from_state(self, tid: str, row: dict, path: Path, internal: bool) -> Session:
@@ -189,17 +190,30 @@ class Discovery:
             source=summary.get("originator") or "", revisions=len(paths),
         )
 
-    def hydrate_codex(self, session: Session) -> Session:
+    def hydrate_codex(self, session: Session, rollouts: RolloutIndex | None = None) -> Session:
         """Load the converter's view of a thread: revision chain and header fields."""
-        if session.raw or session.path is None:
+        if session.raw or session.path is None or not session.path.is_file():
             return session
-        if self.rollouts is None:
-            self.rollouts = RolloutIndex(self.roots)
-        session.raw = self._codex_raw(session.session_id, session.path, None)
+        if rollouts is None:
+            if self.rollouts is None:
+                self.rollouts = RolloutIndex(self.roots)
+            rollouts = self.rollouts
+        session.raw = self._codex_raw(session.session_id, session.path, rollouts)
         session.raw["cwd"] = session.cwd or session.raw["cwd"]
         session.raw["first_user"] = session.raw["first_user"] or session.title
         session.lineage_error = session.raw.get("lineage_error", "")
         return session
+
+    def codex_source_for_preview(self, session: Session) -> Session:
+        """Re-resolve rollouts that moved since discovery, without changing older previews."""
+        if session.path is None:
+            return session
+        path = session.path if session.path.is_file() else converter.locate_rollout(session.path)
+        chain = session.raw.get("lineage", ())
+        if path == session.path and all(p.is_file() for p, _ in chain):
+            return self.hydrate_codex(session)
+        current = replace(session, path=path, raw={}, lineage_error="")
+        return self.hydrate_codex(current, RolloutIndex(self.roots))
 
     def rollout_scan(self, session: Session) -> dict:
         """Work counts for the whole thread across its revision chain, cached by the
