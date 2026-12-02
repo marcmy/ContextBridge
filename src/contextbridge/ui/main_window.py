@@ -107,8 +107,8 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.search, 1)
         self.provider_filter = QComboBox()
         self.provider_filter.addItem("All agents", None)
-        self.provider_filter.addItem("Codex", "codex")
-        self.provider_filter.addItem("Claude", "claude")
+        for provider in Provider:
+            self.provider_filter.addItem(provider.label, provider.value)
         self.provider_filter.currentIndexChanged.connect(self._filters_changed)
         bar.addWidget(self.provider_filter)
         self.status_filter = QComboBox()
@@ -196,12 +196,13 @@ class MainWindow(QMainWindow):
 
     def _update_status(self) -> None:
         sessions = self.snapshot.sessions
-        codex = sum(1 for s in sessions if s.provider is Provider.CODEX)
+        counts = ", ".join(f"{sum(s.provider is provider for s in sessions)} {provider.label}"
+                           for provider in Provider)
         visible = self.tree.visible_count()
         projects = len({s.project or s.cwd for s in sessions})
         shown = "" if visible == len(sessions) else f"{visible} shown of "
         self.status_text.setText(f"{shown}{len(sessions)} conversations in {projects} projects: "
-                                 f"{codex} Codex, {len(sessions) - codex} Claude")
+                                 f"{counts}")
 
     def _filter_values(self) -> dict:
         return dict(search=self.search.text().strip(), provider=self.provider_filter.currentData(),

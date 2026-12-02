@@ -15,6 +15,7 @@ class Roots:
     claude_home: Path
     app_home: Path
     desktop_support: Path | None = None   # Claude Desktop's data folder
+    antigravity_home: Path | None = None
 
     @classmethod
     def default(cls) -> "Roots":
@@ -23,6 +24,7 @@ class Roots:
             codex_home=Path(os.environ.get("CODEX_HOME") or home / ".codex"),
             claude_home=Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude"),
             app_home=Path(os.environ.get("CONTEXTBRIDGE_HOME") or home / ".contextbridge"),
+            antigravity_home=Path(home / ".gemini" / "antigravity"),
         )
 
     def activate(self) -> None:

@@ -4,8 +4,8 @@
 
 Switch between OpenAI Codex and Claude Code without losing development context, duplicating
 conversations or explaining a project again. ContextBridge is a Windows-first desktop app
-(Python and PySide6) that finds your conversations in both agents, tracks how they relate, and
-moves work between them safely.
+(Python and PySide6) that finds your conversations, tracks how they relate, and moves work
+between the two agents. It also supports context drafts to and from Google Antigravity Desktop.
 
 ![The session browser](docs/screenshots/sessions.png)
 
@@ -44,6 +44,22 @@ A completed transfer moves conversation history, nothing else. The destination a
 needs the right code, branch and dependencies, so each handoff reports the repository's branch,
 HEAD and uncommitted changes. ContextBridge never resets, cleans or stashes anything.
 
+## Google Antigravity Desktop
+
+Choose **Send to Antigravity** on a Codex or Claude conversation. To go the other way, filter
+**Sessions** by **Antigravity**, select a conversation with a local text transcript, and choose
+Codex or Claude. Review the draft, save it, then use **Copy context draft** and paste it into a
+new conversation in the destination's workspace. **Open in Antigravity** launches the desktop app.
+
+The draft contains visible user and assistant text. It leaves out tool traffic, attachments,
+and model reasoning, and keeps the most recent text within the selected budget. The default is
+24,000 estimated tokens. Saving records a local draft and report. Pasting and submitting the
+draft yourself starts a new conversation with that context.
+
+Antigravity Desktop history is discovered under `~/.gemini/antigravity`. You can test a copy
+with `--antigravity-home <path>` before the subcommand. Antigravity draft handoffs do not
+establish native import or sync checkpoints.
+
 ![Reviewing a diverged conversation](docs/screenshots/review-diverged.png)
 
 ## What each status means
@@ -74,6 +90,7 @@ contextbridge sessions --project MyRepo
 contextbridge show 01a1ab29
 contextbridge plan 01a1ab29 --to claude      # preview: no writes, no billable calls
 contextbridge send 01a1ab29 --to claude --yes
+contextbridge send 01a1ab29 --to antigravity --yes  # writes the draft and prints its path
 contextbridge transfers
 contextbridge duplicates
 ```

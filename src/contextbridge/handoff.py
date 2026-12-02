@@ -12,13 +12,13 @@ import logging
 import shutil
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from . import converter
+from . import context_note, converter
 from . import desktop_register
 from .context_budget import bound_record, estimate_tokens
 from .history_summary import _fit_bytes, claude_summary, evidence_turns, offline_digest
@@ -34,7 +34,7 @@ from .store import Store, now_iso
 from .workspace import Workspace, compare_workspaces, inspect_workspace
 
 log = logging.getLogger(__name__)
-CODEX, CLAUDE = Provider.CODEX, Provider.CLAUDE
+CODEX, CLAUDE, ANTIGRAVITY = Provider.CODEX, Provider.CLAUDE, Provider.ANTIGRAVITY
 
 
 class HandoffError(Exception):
@@ -126,6 +126,7 @@ class HandoffPlan:
     estimated_before: int | None = None
     estimated_after: int | None = None
     summary_note: str = ""
+    context_note: str = ""
     # State to re-check at execution.
     source_state: tuple[int, int] | None = None
     dest_state: tuple[int, int] | None = None
@@ -204,6 +205,8 @@ class HandoffEngine:
         """Decide what a transfer would do and measure it. Writes nothing."""
         if source.provider is target:
             raise HandoffError(f"This session is already in {target.label}.")
+        if ANTIGRAVITY in (source.provider, target):
+            return self._plan_context_note(source, target, options, strategy)
         options.validate()
         if source.provider is CODEX:
             source = self.discovery.codex_source_for_preview(source)
@@ -236,6 +239,34 @@ class HandoffEngine:
                 self._measure(plan, sessions)
             except (converter.ImportSkipped, ValueError, OSError, RuntimeError) as err:
                 plan.blocked = f"This conversation cannot be converted: {err}"
+        return plan
+
+    def _plan_context_note(self, source: Session, target: Provider, options: HandoffOptions,
+                           strategy: str | None) -> HandoffPlan:
+        if strategy not in (None, "context_note"):
+            raise HandoffError("Antigravity handoffs use the context_note transfer type.")
+        options = replace(options, summary_mode="off", summary_authorized=False, register_desktop=False)
+        options.validate()
+        if source.provider is CODEX:
+            source = self.discovery.codex_source_for_preview(source)
+        assessment = Assessment(None, SyncState.NOT_TRANSFERRED, "Ready to prepare a context draft.")
+        option = StrategyOption("context_note", "Prepare context for a new conversation",
+                                "Review the visible messages, then paste the draft in the destination.",
+                                recommended=True)
+        plan = HandoffPlan(source, target, assessment, [option], option.key, options)
+        self._workspace_report(plan, {})
+        self._safety_checks(plan, {})
+        if plan.can_execute:
+            try:
+                plan.source_state = scan.file_state(source.path)
+                draft = context_note.build(source, options.context_budget)
+            except (OSError, ValueError, RuntimeError, EOFError) as err:
+                plan.blocked = f"Could not prepare the context draft: {err}"
+            else:
+                plan.context_note = draft.text
+                plan.budget = draft.budget
+                plan.new_human, plan.new_assistant = draft.human, draft.assistant
+                plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
         return plan
 
     def _codex_strategies(self, s: Session, a: Assessment, sessions: dict) -> list[StrategyOption]:
@@ -735,6 +766,16 @@ class HandoffEngine:
 
     def _run_strategy(self, plan, sessions, say, cancel) -> _Outcome:
         strategy = plan.strategy
+        if strategy == "context_note":
+            say("Saving the reviewed context draft…")
+            self._check_cancel(cancel)
+            path = self.roots.deltas_dir / f"context-{uuid.uuid4().hex}.md"
+            converter.atomic_write_bytes(path, plan.context_note.encode("utf-8"))
+            follow_up = [f"Open a new {plan.target.label} conversation in the source workspace, "
+                         "then paste the context draft and submit it when ready."]
+            return _Outcome(status="draft_ready", delta_path=str(path), budget=plan.budget,
+                            new_human=plan.new_human, new_assistant=plan.new_assistant,
+                            follow_up=follow_up)
         if strategy in ("new_session", "continuation"):
             return self._run_new_claude(plan, say, cancel)
         if strategy in ("append", "merge"):
@@ -1094,7 +1135,8 @@ class HandoffEngine:
         report.status = outcome.status
         report.dest_id = outcome.dest_id
         report.dest_path = outcome.dest_path
-        report.new_checkpoint = {"source": _pos(outcome.src_pos), "destination": _pos(outcome.dst_pos)}
+        if outcome.status != "draft_ready":
+            report.new_checkpoint = {"source": _pos(outcome.src_pos), "destination": _pos(outcome.dst_pos)}
         report.relation = outcome.relation
         report.new_human = outcome.new_human
         report.new_assistant = outcome.new_assistant
@@ -1105,10 +1147,12 @@ class HandoffEngine:
         report.backups = [outcome.backup] if outcome.backup else []
         report.delta_path = outcome.delta_path
         report.validation = outcome.validation
-        report.follow_up = outcome.follow_up + [
-            "A completed transfer moves conversation history only. It does not prove the task "
-            "itself is finished or correctly resumed, and the destination must still have the "
-            "right code, branch and dependencies."]
+        report.follow_up = outcome.follow_up
+        if outcome.status != "draft_ready":
+            report.follow_up = report.follow_up + [
+                "A completed transfer moves conversation history only. It does not prove the task "
+                "itself is finished or correctly resumed, and the destination must still have the "
+                "right code, branch and dependencies."]
         report.title = outcome.title
         report.conversation_id = source.conversation_id
 

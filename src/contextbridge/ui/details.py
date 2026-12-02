@@ -9,6 +9,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from ..antigravity import open_desktop
 from ..models import Provider, Session
 from ..service import ContextBridge, open_in_terminal, resume_text
 from .theme import colors, provider_color, severity_color
@@ -174,14 +175,22 @@ class DetailsPanel(QFrame):
         actions.setSpacing(6)
         self.send = QPushButton("Send to Claude")
         self.send.setProperty("role", "primary")
-        self.send.clicked.connect(self._send)
+        self.send.clicked.connect(lambda: self._send(self.primary_target))
+        self.send_extra = QPushButton()
+        self.send_extra.clicked.connect(lambda: self._send(self.secondary_target))
+        actions.addWidget(self.send)
+        actions.addWidget(self.send_extra)
+        actions.addStretch(1)
+        box.addLayout(actions)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
         self.open_here = QPushButton("Resume")
         self.open_here.setToolTip("Open a terminal running this session's resume command")
         self.open_here.clicked.connect(self._open)
         self.copy = QPushButton("Copy command")
         self.copy.setToolTip("Copy this session's resume command")
         self.copy.clicked.connect(self._copy)
-        actions.addWidget(self.send)
         actions.addWidget(self.open_here)
         actions.addWidget(self.copy)
         actions.addStretch(1)
@@ -234,10 +243,16 @@ class DetailsPanel(QFrame):
             notes.append(f"In use: {s.active_reason}.")
         self.warning_text.setText("\n".join(notes))
         self.warning_box.setVisible(bool(notes))
-        target = s.provider.other
-        self.send.setText(f"Send to {target.label}")
-        self.send.setEnabled(not s.lineage_error)
-        self.open_here.setText(f"Resume in {s.provider.label}")
+        is_antigravity = s.provider is Provider.ANTIGRAVITY
+        self.primary_target = Provider.CODEX if is_antigravity else s.provider.other
+        self.secondary_target = Provider.CLAUDE if is_antigravity else Provider.ANTIGRAVITY
+        for button, target in ((self.send, self.primary_target), (self.send_extra, self.secondary_target)):
+            button.setText(f"Send to {target.label}")
+            button.setEnabled(s.path is not None and not s.lineage_error)
+        self.open_here.setText("Open Antigravity" if is_antigravity else f"Resume in {s.provider.label}")
+        self.open_here.setToolTip("Open Antigravity Desktop" if is_antigravity else "Resume in a terminal")
+        self.copy.setText("Copy session ID" if is_antigravity else "Copy command")
+        self.copy.setToolTip("Copy this conversation's ID" if is_antigravity else "Copy the resume command")
         self._fill_overview(s)
         self.lineage.fill(s, self.bridge.lineage_of(s))
         self.workspace_facts.fill([("Directory", s.cwd or "(none recorded)")])
@@ -306,20 +321,25 @@ class DetailsPanel(QFrame):
         self.workspace_notes.setText("\n".join(ws.notes) or "Nothing unusual found. This is live "
                                                             "repository state, not part of the transcript.")
 
-    def _send(self) -> None:
+    def _send(self, target: Provider) -> None:
         if self.session is not None:
-            self.send_requested.emit(self.session, self.session.provider.other)
+            self.send_requested.emit(self.session, target)
 
     def _open(self) -> None:
         s = self.session
         if s is None:
             return
         try:
-            open_in_terminal(s.provider, s.session_id, s.cwd)
+            if s.provider is Provider.ANTIGRAVITY:
+                open_desktop()
+            else:
+                open_in_terminal(s.provider, s.session_id, s.cwd)
         except (OSError, ValueError) as err:
-            self.detail.setText(f"Could not open a terminal: {err}. Use Copy resume command.")
+            self.detail.setText(str(err))
 
     def _copy(self) -> None:
         s = self.session
         if s is not None:
-            QGuiApplication.clipboard().setText(resume_text(s.provider, s.session_id, s.cwd))
+            text = (s.session_id if s.provider is Provider.ANTIGRAVITY
+                    else resume_text(s.provider, s.session_id, s.cwd))
+            QGuiApplication.clipboard().setText(text)
