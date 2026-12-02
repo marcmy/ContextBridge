@@ -23,7 +23,8 @@ class TestNativeRegistration(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name) / "antigravity"
+        # Resolved, as the importer resolves folders: CI's temp dir is an 8.3 short path.
+        self.home = Path(temp.name).resolve() / "antigravity"
         self.conversations = self.home / "conversations"
         self.conversations.mkdir(parents=True)
         self.index = self.home / "conversation_summaries.db"
