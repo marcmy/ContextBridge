@@ -66,7 +66,11 @@ def _workspace(value: str) -> str:
         try:
             parsed = urlsplit(uri)
             host = f"//{parsed.netloc}" if parsed.netloc not in ("", "localhost") else ""
-            return url2pathname(host + parsed.path)
+            path = parsed.path
+            if sys.platform == "win32" and not host:
+                # Antigravity project JSON encodes the colon in Windows drive roots.
+                path = re.sub(r"^/([a-zA-Z])%3[aA](?=/|$)", r"/\1:", path)
+            return url2pathname(host + path)
         except (OSError, ValueError):
             continue
     return ""

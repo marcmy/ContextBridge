@@ -1,12 +1,14 @@
 """Antigravity Desktop discovery and handoffs with isolated provider data."""
 import json
 import sqlite3
+import sys
+import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from helpers import CLAUDE, CODEX, SandboxCase
-from contextbridge import antigravity_history, converter
+from contextbridge import antigravity, antigravity_history, converter
 from contextbridge.handoff import HandoffError
 from contextbridge.models import Provider
 
@@ -67,6 +69,11 @@ class TestAntigravity(SandboxCase):
                 self.assertFalse(report.dest_id)
         self.assertEqual(self.app.store.links(), [])
         self.assertEqual(self.transcript.read_bytes(), source_data)
+
+    @unittest.skipUnless(sys.platform == "win32", "Antigravity Windows project URI")
+    def test_decodes_antigravity_encoded_drive_root(self):
+        uri = "file:///c%3A/Users/someone/Video%20Renderer"
+        self.assertEqual(Path(antigravity._workspace(uri)), Path(r"C:\Users\someone\Video Renderer"))
 
     @patch("contextbridge.antigravity_import.unavailable", return_value="")
     def test_native_imports_use_full_history_without_creating_sync_links(self, _available):
