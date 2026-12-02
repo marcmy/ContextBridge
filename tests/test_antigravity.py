@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from helpers import CLAUDE, CODEX, SandboxCase
-from contextbridge import antigravity, antigravity_history, converter
+from contextbridge import antigravity, antigravity_history, converter, text_cleanup
 from contextbridge.handoff import HandoffError
 from contextbridge.models import Provider
 
@@ -119,7 +119,7 @@ class TestAntigravity(SandboxCase):
                r'</pasted_content id="2fdb">' "\n"
                r'Keep `C:\x\_\_y &#x20;` and \`&#x20;\`.' "\n"
                "```text\n" r'<pasted_content id="2fdb"> \*\* &#x20;' "\n```")
-        normalized = antigravity_history.clean_user_text(raw)
+        normalized = text_cleanup.clean_user_text(raw)
         self.assertIn("Fix **this**", normalized)
         self.assertNotIn("</pasted_content", normalized)
         self.assertIn(r"Keep `C:\x\_\_y &#x20;` and `&#x20;`.", normalized)

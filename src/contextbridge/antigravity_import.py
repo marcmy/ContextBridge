@@ -16,7 +16,8 @@ from itertools import groupby
 from pathlib import Path
 
 from . import antigravity_projects, converter, scan
-from .antigravity_history import Entry, clean_user_text
+from .antigravity_history import Entry
+from .text_cleanup import conversation_title
 
 _INDEX = "conversation_summaries.db"
 _DESKTOP_VERSION = "2.37.0"
@@ -191,15 +192,6 @@ def _validate(path: Path, sid: str, steps: list[tuple[int, bytes, tuple[bytes, .
         for (kind, status, payload), (expected, _, fragments) in zip(rows, steps, strict=True):
             if kind != expected or status != 3 or any(value not in (payload or b"") for value in fragments):
                 raise RuntimeError("A native step did not match the reviewed conversation.")
-
-
-def conversation_title(title: str, user_text: str) -> str:
-    title = clean_user_text(title).strip()
-    if not title or converter.NOISE_RE.match(title.lstrip("# ")) or title.startswith("(untitled"):
-        title = converter.clean_title(user_text) or user_text.splitlines()[0]
-    title = converter.MD_LINK_RE.sub(r"\1", title)
-    title = re.sub(r"(\*\*|__|~~|`)(?=\S)(.+?)(?<=\S)\1", r"\2", title)
-    return " ".join(title.split())[:160]
 
 
 def import_conversation(home: Path, history: tuple[Entry, ...],
