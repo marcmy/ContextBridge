@@ -15,8 +15,8 @@ from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
 
-from . import converter, scan
-from .antigravity_history import Entry
+from . import antigravity_projects, converter, scan
+from .antigravity_history import Entry, clean_user_text
 
 _INDEX = "conversation_summaries.db"
 _DESKTOP_VERSION = "2.37.0"
@@ -133,11 +133,19 @@ def _step(kind: int, stamp: bytes, source: int, field: int, content: bytes, tool
     return _int(1, kind) + _int(4, 3) + _bytes(5, metadata) + _bytes(field, content)
 
 
-def _trajectory(sid: str, steps: list[tuple[int, bytes, tuple[bytes, ...]]],
-                stamp: bytes, workspace: str) -> bytes:
-    metadata = _bytes(2, stamp) + _bytes(6, sid)
-    if workspace:
-        metadata += _bytes(7, workspace)
+def _workspace_metadata(project: antigravity_projects.Project) -> bytes:
+    return (_bytes(1, project.uri) + _bytes(2, project.git_uri) + _bytes(4, project.branch)
+            if project.uri else b"")
+
+
+def _trajectory_metadata(sid: str, stamp: bytes, project: antigravity_projects.Project) -> bytes:
+    metadata = _bytes(2, stamp) + _bytes(6, sid) + _bytes(18, project.id)
+    if project.uri:
+        metadata += _bytes(1, _workspace_metadata(project)) + _bytes(7, project.uri)
+    return metadata
+
+
+def _trajectory(sid: str, steps: list[tuple[int, bytes, tuple[bytes, ...]]], metadata: bytes) -> bytes:
     encoded = b"".join(_bytes(2, payload) for _, payload, _ in steps)
     return _bytes(1, sid) + _bytes(6, sid) + _int(4, 4) + _int(8, 1) + _bytes(7, metadata) + encoded
 
@@ -173,8 +181,18 @@ def _validate(path: Path, sid: str, steps: list[tuple[int, bytes, tuple[bytes, .
                 raise RuntimeError("A native step did not match the reviewed conversation.")
 
 
+def conversation_title(title: str, user_text: str) -> str:
+    title = clean_user_text(title).strip()
+    if not title or converter.NOISE_RE.match(title.lstrip("# ")) or title.startswith("(untitled"):
+        title = converter.clean_title(user_text) or user_text.splitlines()[0]
+    title = converter.MD_LINK_RE.sub(r"\1", title)
+    title = re.sub(r"(\*\*|__|~~|`)(?=\S)(.+?)(?<=\S)\1", r"\2", title)
+    return " ".join(title.split())[:160]
+
+
 def import_conversation(home: Path, history: tuple[Entry, ...],
-                        title: str, cwd: str) -> tuple[str, Path]:
+                        title: str, cwd: str, *, git_root: str = "", branch: str = "",
+                        source_project: str = "") -> tuple[str, Path]:
     problem = unavailable(home)
     if problem:
         raise RuntimeError(problem)
@@ -190,22 +208,27 @@ def import_conversation(home: Path, history: tuple[Entry, ...],
     now = datetime.now(timezone.utc)
     stamp = _int(1, int(now.timestamp())) + _int(2, now.microsecond * 1000)
     directory = Path(cwd).resolve() if cwd and Path(cwd).is_dir() else None
-    workspace = directory.as_uri() if directory else ""
     steps = list(_saved_steps(history, stamp))
     preview = next(entry.text for entry in history if entry.kind == "user")
-    title = " ".join((title or preview).split())[:160]
+    title = conversation_title(title, preview)
     last_user = max(i for i, (kind, _, _) in enumerate(steps) if kind == _USER)
-    summary = (_bytes(1, title) + _int(2, len(steps)) + _bytes(3, stamp) + _bytes(4, sid)
-               + _bytes(7, stamp) + _bytes(10, stamp) + _int(16, last_user)
-               + _int(20, 1) + _int(22, 4) + _int(26, 1))
-    if workspace:
-        summary += _bytes(17, _bytes(7, workspace))
     dest = home / "conversations" / f"{sid}.db"
+    annotations = home / "annotations" / f"{sid}.pbtxt"
     index = home / _INDEX
     try:
-        with tempfile.TemporaryDirectory(prefix=".contextbridge-", dir=dest.parent) as tmp:
+        with (tempfile.TemporaryDirectory(prefix=".contextbridge-", dir=dest.parent) as tmp,
+              closing(sqlite3.connect(index.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db):
             stage = Path(tmp)
-            generated = _seed(sdk, stage, sid, _trajectory(sid, steps, stamp, workspace),
+            db.execute("BEGIN IMMEDIATE")
+            project = antigravity_projects.select(home, cwd, git_root, branch, source_project=source_project)
+            metadata = _trajectory_metadata(sid, stamp, project)
+            summary = (_bytes(1, title) + _int(2, len(steps)) + _bytes(3, stamp) + _bytes(4, sid)
+                       + _bytes(7, stamp) + _bytes(10, stamp) + _bytes(15, _bytes(1, title))
+                       + _int(16, last_user) + _bytes(17, metadata)
+                       + _int(20, 1) + _int(22, 4) + _int(26, 1))
+            if project.uri:
+                summary += _bytes(9, _workspace_metadata(project))
+            generated = _seed(sdk, stage, sid, _trajectory(sid, steps, metadata),
                               str(directory) if directory else "")
             pending = stage / "verified.db"
             # Publish a standalone snapshot, so the SDK database's WAL isn't needed.
@@ -213,27 +236,34 @@ def import_conversation(home: Path, history: tuple[Entry, ...],
                     closing(sqlite3.connect(pending)) as target:
                 source.backup(target)
             _validate(pending, sid, steps)
-            with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
-                db.execute("BEGIN IMMEDIATE")
-                _closed()
-                linked = False
-                try:
-                    db.execute(
-                        "INSERT INTO conversation_summaries (conversation_id,title,preview,step_count,"
-                        "last_modified_time,workspace_uris,status,last_user_input_time,"
-                        "last_user_input_step_index,app_data_dir,raw_summary) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (sid, title, preview[:240], len(steps), now.isoformat(),
-                         json.dumps([workspace]) if workspace else "[]", "CASCADE_RUN_STATUS_IDLE",
-                         now.isoformat(), last_user, "antigravity", summary),
-                    )
-                    os.link(pending, dest)
-                    linked = True
-                    db.commit()
-                except BaseException:
-                    db.rollback()
-                    if linked:
-                        dest.unlink(missing_ok=True)
-                    raise
+            title_file = stage / "title.pbtxt"
+            title_file.write_text("title:" + json.dumps(title, ensure_ascii=False) + "\n", encoding="utf-8")
+            publish = [(pending, dest), (title_file, annotations)]
+            if project.create:
+                project_file = stage / "project.json"
+                project_file.write_bytes(project.json_bytes())
+                publish.append((project_file, project.create))
+            _closed()
+            linked = []
+            try:
+                db.execute(
+                    "INSERT INTO conversation_summaries (conversation_id,title,preview,step_count,"
+                    "last_modified_time,workspace_uris,status,last_user_input_time,"
+                    "last_user_input_step_index,app_data_dir,project_id,raw_summary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (sid, title, preview[:240], len(steps), now.isoformat(),
+                     json.dumps([project.uri]) if project.uri else "[]", "CASCADE_RUN_STATUS_IDLE",
+                     now.isoformat(), last_user, "antigravity", project.id, summary),
+                )
+                for private, public in publish:
+                    public.parent.mkdir(parents=True, exist_ok=True)
+                    os.link(private, public)
+                    linked.append(public)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                for path in reversed(linked):
+                    path.unlink(missing_ok=True)
+                raise
     except (sqlite3.Error, subprocess.SubprocessError) as err:
         raise RuntimeError(f"Could not register the Antigravity conversation: {err}") from err
     return sid, dest

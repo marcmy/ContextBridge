@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from . import antigravity_history, antigravity_import, context_note, converter
+from . import antigravity_history, antigravity_import, antigravity_projects, context_note, converter
 from . import desktop_register
 from .context_budget import bound_record, estimate_tokens
 from .history_summary import _fit_bytes, claude_summary, evidence_turns, offline_digest
@@ -117,6 +117,7 @@ class HandoffPlan:
     blocked: str = ""
     dest_id: str = ""
     dest_path: str = ""
+    dest_title: str = ""
     # Dry-run numbers.
     stats: dict = field(default_factory=dict)
     budget: dict | None = None
@@ -282,6 +283,14 @@ class HandoffEngine:
             else:
                 if native:
                     plan.native_history = history
+                    prompt = next(entry.text for entry in history if entry.kind == "user")
+                    plan.dest_title = antigravity_import.conversation_title(source.title, prompt)
+                    ws = plan.workspace
+                    project = antigravity_projects.select(
+                        self.roots.antigravity_home, source.cwd, ws.root, ws.branch,
+                        source_project=source.project)
+                    destination = f"Create project {project.name}" if project.create else f"Open under {project.name}"
+                    plan.workspace_notes.append(f"{destination} in Antigravity Desktop.")
                     plan.context_note = antigravity_history.preview(history)
                     plan.new_human = sum(entry.kind == "user" for entry in history)
                     plan.new_assistant = sum(entry.kind == "assistant" for entry in history)
@@ -795,10 +804,11 @@ class HandoffEngine:
             say("Creating and checking the local Antigravity conversation…")
             self._check_cancel(cancel)
             sid, path = antigravity_import.import_conversation(
-                self.roots.antigravity_home, plan.native_history, plan.source.title, plan.source.cwd)
+                self.roots.antigravity_home, plan.native_history, plan.dest_title, plan.source.cwd,
+                git_root=plan.workspace.root, branch=plan.workspace.branch, source_project=plan.source.project)
             return _Outcome(
                 status="native_imported", dest_id=sid, dest_path=str(path),
-                title=plan.source.title, budget=plan.budget, new_human=plan.new_human,
+                title=plan.dest_title, budget=plan.budget, new_human=plan.new_human,
                 new_assistant=plan.new_assistant, stats=plan.stats,
                 validation=["Verified the saved message and tool steps before registration."],
                 follow_up=["Open Antigravity Desktop and select the imported session in the sidebar. "

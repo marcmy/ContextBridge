@@ -1,4 +1,5 @@
 """Native registration with an isolated index and a stand-in for the SDK worker."""
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -15,16 +16,16 @@ HISTORY = (imports.Entry("user", "First question"), imports.Entry("assistant", "
 INDEX_SQL = """CREATE TABLE conversation_summaries(
     conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER,
     last_modified_time TEXT, workspace_uris TEXT, status TEXT, last_user_input_time TEXT,
-    last_user_input_step_index INTEGER, app_data_dir TEXT, raw_summary BLOB)"""
+    last_user_input_step_index INTEGER, app_data_dir TEXT, project_id TEXT, raw_summary BLOB)"""
 
 
 class TestNativeRegistration(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name)
+        self.home = Path(temp.name) / "antigravity"
         self.conversations = self.home / "conversations"
-        self.conversations.mkdir()
+        self.conversations.mkdir(parents=True)
         self.index = self.home / "conversation_summaries.db"
         with closing(sqlite3.connect(self.index)) as conn, conn:
             conn.execute(INDEX_SQL)
@@ -50,9 +51,29 @@ class TestNativeRegistration(unittest.TestCase):
         self.assertEqual(path, self.conversations / f"{sid}.db")
         imports._validate(path, sid, list(imports._saved_steps(HISTORY, b"")))
         with closing(sqlite3.connect(self.index)) as conn:
-            self.assertEqual(conn.execute("SELECT conversation_id,title,step_count "
+            self.assertEqual(conn.execute("SELECT conversation_id,title,step_count,project_id "
                                           "FROM conversation_summaries").fetchall(),
-                             [(sid, "Native history", 5)])
+                             [(sid, "Native history", 5, "outside-of-project")])
+        self.assertEqual((self.home / "annotations" / f"{sid}.pbtxt").read_text(encoding="utf-8"),
+                         'title:"Native history"\n')
+
+    def test_creates_once_and_reuses_matching_git_project(self):
+        workspace = self.home.parent / "Video Renderer"
+        subfolder = workspace / "src"
+        subfolder.mkdir(parents=True)
+        with patch.object(imports, "unavailable", return_value=""), patch.object(imports, "_closed"), \
+                patch.object(imports, "_check_version"), patch.object(imports, "_seed", side_effect=self._seed):
+            for title in ("First history", "Second history"):
+                imports.import_conversation(self.home, HISTORY, title, str(subfolder),
+                                            git_root=str(workspace), branch="main")
+        [project_file] = (self.home.parent / "config" / "projects").glob("*.json")
+        project = json.loads(project_file.read_text(encoding="utf-8"))
+        self.assertEqual(project["name"], workspace.name)
+        self.assertEqual(project["projectResources"]["resources"],
+                         [{"gitFolder": {"folderUri": workspace.as_uri(), "defaultBranch": "main"}}])
+        with closing(sqlite3.connect(self.index)) as conn:
+            self.assertEqual(conn.execute("SELECT DISTINCT project_id FROM conversation_summaries").fetchall(),
+                             [(project["id"],)])
 
     def test_failed_publish_rolls_back_the_index(self):
         with patch.object(imports, "unavailable", return_value=""), patch.object(imports, "_closed"), \

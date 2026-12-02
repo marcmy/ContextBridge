@@ -630,7 +630,8 @@ class HandoffDialog(QDialog):
         if plan is None:
             return
         if self.is_antigravity_handoff:
-            self.confirm_text.setPlainText(plan.context_note)
+            heading = f"{plan.dest_title}\n\n" if plan.dest_title else ""
+            self.confirm_text.setPlainText(heading + plan.context_note)
             self._sync_buttons()
             return
         c = colors()

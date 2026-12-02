@@ -49,7 +49,9 @@ HEAD and uncommitted changes. ContextBridge never resets, cleans or stashes anyt
 
 Choose **Send to Antigravity** on a Codex or Claude conversation. Quit Antigravity Desktop,
 review the messages and tool activity, and click **Start transfer**. Reopen Antigravity and select the new
-conversation in the sidebar. Check the workspace before continuing.
+conversation in the sidebar. ContextBridge reuses a matching local project by folder, creates
+one for a source project when needed, or lists the import under **Conversations**. It preserves
+the conversation title and cleans chat paste wrappers and formatting escapes from user messages.
 
 Native import is verified on Windows with Antigravity Desktop **2.37.0** and Python SDK
 **0.1.24**. Install the SDK in a separate Python 3.12 environment:

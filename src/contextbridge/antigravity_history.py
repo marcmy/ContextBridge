@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 from itertools import groupby
@@ -9,6 +10,57 @@ from itertools import groupby
 from . import context_note, converter, scan
 from .history_summary import is_legacy_codex_reasoning
 from .models import Provider, Session
+
+_PASTE_TAG = re.compile(
+    r'</?pasted_content(?:[ \t]+id=(?:"[\w-]+"|\'[\w-]+\'))?[ \t]*>', re.I)
+_SPACE_ENTITY = re.compile(r"&#(?:x0*(?:20|a0)|0*(?:32|160));|&nbsp;", re.I)
+_CODE_SPAN = re.compile(r"(?<![\\`])(`+)(?!`).+?(?<!`)\1(?!`)|\\`.+?\\`")
+_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_ESCAPED_FORMAT = re.compile(r"(?<![\\\w])(\\\*\\\*|\\_\\_|\\~\\~)([^\r\n]+?)\1(?!\w)")
+
+
+def clean_user_text(text: str) -> str:
+    """Undo the chat client's rich-text transport around prose, preserving code."""
+    lines = []
+    fence = ""
+    for line in text.splitlines(keepends=True):
+        # Removing paste delimiters can expose an opening or closing code fence.
+        unfenced = _PASTE_TAG.sub("", line) if not fence else line
+        match = _FENCE.match(unfenced)
+        if fence or match:
+            if match and not fence:
+                fence = match.group(1)
+            elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+                fence = ""
+                unfenced = _PASTE_TAG.sub("", unfenced)
+            lines.append(unfenced)
+            continue
+        if line.startswith(("    ", "\t")):
+            lines.append(line)
+            continue
+        parts = []
+        start = 0
+        for span in _CODE_SPAN.finditer(line):
+            code = span[0] if span[1] else "`" + span[0][2:-2] + "`"
+            parts.extend((_normalize_prose(line[start:span.start()]), code))
+            start = span.end()
+        parts.append(_normalize_prose(line[start:]))
+        lines.append("".join(parts))
+    return "".join(lines).strip()
+
+
+def _normalize_prose(text: str) -> str:
+    text = _PASTE_TAG.sub("", text)
+    text = _SPACE_ENTITY.sub(" ", text)
+
+    def unescape(match: re.Match) -> str:
+        delimiter, body = match.groups()
+        marker = delimiter.replace("\\", "")
+        if body.startswith(" ") or body.endswith(" "):
+            return match[0]
+        return marker + body + marker
+
+    return _ESCAPED_FORMAT.sub(unescape, text)
 
 
 @dataclass(frozen=True)
@@ -112,6 +164,10 @@ def read(source: Session) -> tuple[Entry, ...]:
     calls = 0
     for step in (_codex(source) if source.provider is Provider.CODEX else _claude(source)):
         if step.kind == "user":
+            text = clean_user_text(step.text)
+            if not text:
+                continue
+            step = replace(step, text=text)
             for waiting in pending.values():
                 for call in waiting:
                     out.append(Entry("tool_result", "No tool result was recorded before the next user turn.",

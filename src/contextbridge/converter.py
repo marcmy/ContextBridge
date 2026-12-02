@@ -106,7 +106,9 @@ INTERNAL_PROMPT_RE = re.compile(
 FILES_BLOCK_RE = re.compile(
     r"^#{1,6}[ \t]*Files (?:mentioned|pasted|attached) by the user:?.*?(?=^#{1,6}[ \t]|\Z)",
     re.M | re.S | re.I)
-AGENTS_HDR_RE = re.compile(r"^#{1,6}[ \t]*(AGENTS|CLAUDE)\.md instructions[ \t]*$", re.M | re.I)
+AGENTS_HDR_RE = re.compile(
+    r"^#{1,6}[ \t]*(AGENTS|CLAUDE)\.md instructions(?:[ \t]+for[ \t]+[^\r\n]+)?[ \t]*\r?$",
+    re.M | re.I)
 
 MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 URL_RE = re.compile(r"https?://([^/\s]+)(/\S*)?")

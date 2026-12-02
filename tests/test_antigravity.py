@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from helpers import CLAUDE, CODEX, SandboxCase
-from contextbridge import converter
+from contextbridge import antigravity_history, converter
 from contextbridge.handoff import HandoffError
 from contextbridge.models import Provider
 
@@ -90,7 +90,9 @@ class TestAntigravity(SandboxCase):
                            return_value=(SESSION_ID, dest)) as create:
                     report = self.app.execute(plan)
                 create.assert_called_once_with(self.app.engine.roots.antigravity_home,
-                                               plan.native_history, plan.source.title, plan.source.cwd)
+                                               plan.native_history, plan.dest_title, plan.source.cwd,
+                                               git_root=plan.workspace.root, branch=plan.workspace.branch,
+                                               source_project=plan.source.project)
                 self.assertEqual(report.status, "native_imported")
                 self.assertEqual(report.dest_id, SESSION_ID)
                 self.assertFalse(report.delta_path)
@@ -104,6 +106,30 @@ class TestAntigravity(SandboxCase):
         with self.assertRaisesRegex(HandoffError, "source session changed"):
             self.app.execute(plan)
         self.assertFalse(self.app.store.transfers())
+
+    def test_normalizes_transported_prose_but_preserves_literal_code(self):
+        raw = (r'<pasted_content id="2fdb">Fix \*\*this\*\* and \~~that\~~.&#x20;'
+               r'</pasted_content id="2fdb">' "\n"
+               r'Keep `C:\x\_\_y &#x20;` and \`&#x20;\`.' "\n"
+               "```text\n" r'<pasted_content id="2fdb"> \*\* &#x20;' "\n```")
+        normalized = antigravity_history.clean_user_text(raw)
+        self.assertIn("Fix **this**", normalized)
+        self.assertNotIn("</pasted_content", normalized)
+        self.assertIn(r"Keep `C:\x\_\_y &#x20;` and `&#x20;`.", normalized)
+        self.assertIn("\n```text\n" + r'<pasted_content id="2fdb"> \*\* &#x20;', normalized)
+
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_import_skips_machine_heading_and_uses_clean_title(self, _available):
+        boilerplate = r"# AGENTS.md instructions for C:\Users\someone\src\VideoRenderer"
+        sid = self.box.claude_session((boilerplate, ""), (
+            r'<pasted_content id="2fdb">Review the \*\*renderer\*\*&#x20;</pasted_content>', "Reviewed"))
+        source = self.get(CLAUDE, sid)
+        source = replace(source, title=boilerplate)
+        plan = self.app.plan(source, ANTIGRAVITY, self.options())
+        self.assertTrue(plan.can_execute, plan.blocked)
+        self.assertEqual(plan.dest_title, "Review the renderer")
+        self.assertEqual(plan.new_human, 1)
+        self.assertNotIn("AGENTS.md", plan.context_note)
 
     @patch("contextbridge.antigravity_import.unavailable", return_value="")
     def test_older_claude_imports_keep_visible_replies_and_drop_reasoning(self, _available):
