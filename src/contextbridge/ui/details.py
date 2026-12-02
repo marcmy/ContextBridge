@@ -248,7 +248,7 @@ class DetailsPanel(QFrame):
         self.secondary_target = Provider.CLAUDE if is_antigravity else Provider.ANTIGRAVITY
         for button, target in ((self.send, self.primary_target), (self.send_extra, self.secondary_target)):
             if target is Provider.ANTIGRAVITY:
-                button.setText("Import into Antigravity")
+                button.setText("Send to Antigravity")
             else:
                 button.setText(f"Prepare for {target.label}" if is_antigravity else f"Send to {target.label}")
             button.setEnabled(s.path is not None and not s.lineage_error)

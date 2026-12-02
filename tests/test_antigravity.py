@@ -82,13 +82,15 @@ class TestAntigravity(SandboxCase):
                 self.assertEqual(plan.strategy, "native_antigravity")
                 self.assertIsNone(plan.options.context_budget)
                 self.assertIn(answer_part, plan.context_note)
-                self.assertIn(answer_part, plan.native_messages[-1][1])
+                if provider is CODEX:
+                    self.assertEqual(plan.stats, {"tool_call": 1, "tool_result": 1})
+                self.assertIn(answer_part, plan.native_history[-1].text)
                 dest = self.workspace / "native.db"
                 with patch("contextbridge.antigravity_import.import_conversation",
                            return_value=(SESSION_ID, dest)) as create:
                     report = self.app.execute(plan)
                 create.assert_called_once_with(self.app.engine.roots.antigravity_home,
-                                               plan.native_messages, plan.source.title, plan.source.cwd)
+                                               plan.native_history, plan.source.title, plan.source.cwd)
                 self.assertEqual(report.status, "native_imported")
                 self.assertEqual(report.dest_id, SESSION_ID)
                 self.assertFalse(report.delta_path)
@@ -123,5 +125,6 @@ class TestAntigravity(SandboxCase):
         self.assertEqual(plan.new_assistant, 1)
         self.assertIn("Keep this reply Additional visible reply", plan.context_note)
         self.assertNotIn("Private", plan.context_note)
-        self.assertEqual(plan.native_messages, (("user", "Keep this request"),
-                                                ("assistant", "Keep this reply Additional visible reply")))
+        self.assertEqual([(step.kind, step.text) for step in plan.native_history],
+                         [("user", "Keep this request"),
+                          ("assistant", "Keep this reply Additional visible reply")])

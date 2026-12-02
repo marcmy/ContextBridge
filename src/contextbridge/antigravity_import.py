@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -11,13 +12,17 @@ import tempfile
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 
-from . import converter
+from . import converter, scan
+from .antigravity_history import Entry
 
 _INDEX = "conversation_summaries.db"
 _DESKTOP_VERSION = "2.37.0"
-_ROLE_TYPES = {"user": 14, "assistant": 15}
+_USER = 14
+_MODEL = 15
+_GENERIC = 132
 
 
 def _programs() -> tuple[Path, Path]:
@@ -79,29 +84,73 @@ def _bytes(field: int, value: bytes | str) -> bytes:
     return _varint((field << 3) | 2) + _varint(len(value)) + value
 
 
-def _trajectory(sid: str, messages: tuple[tuple[str, str], ...], stamp: bytes, workspace: str) -> bytes:
-    # Desktop 2.37.0 uses gemini_coder.Trajectory, with separate Cortex step payloads.
+def _chat_tool_call(entry: Entry) -> bytes:
+    # Keep foreign tool names valid in the destination's model-facing history.
+    name = re.sub(r"[^a-zA-Z0-9_]", "_", entry.name)
+    if not name or name[0].isdigit():
+        name = "tool_" + name
+    return _bytes(1, entry.tool_id) + _bytes(2, name[:64]) + _bytes(3, entry.text)
+
+
+def _saved_steps(history: tuple[Entry, ...], stamp: bytes):
+    """Encode completed Cortex steps with the same render fields as local steps."""
+    calls: dict[str, Entry] = {}
+    for kind, group in groupby(history, key=lambda entry: entry.kind):
+        if kind == "tool_call":
+            entries = tuple(group)
+            calls.update((entry.tool_id, entry) for entry in entries)
+            content = _bytes(6, "msg_" + uuid.uuid4().hex)
+            content += b"".join(_bytes(7, _chat_tool_call(entry)) for entry in entries)
+            yield (_MODEL, _step(_MODEL, stamp, 2, 20, content),
+                   tuple(entry.tool_id.encode() for entry in entries))
+            continue
+        for entry in group:
+            when = scan.ms_of_iso(entry.timestamp)
+            original_stamp = (_int(1, when // 1000) + _int(2, (when % 1000) * 1_000_000)) if when > 0 else stamp
+            text = entry.text.encode("utf-8", errors="replace")
+            if kind == "user":
+                # Desktop renders the TextOrScopeItem; user_response preserves the model input.
+                content = _bytes(2, text) + _bytes(3, _bytes(1, text))
+                yield _USER, _step(_USER, original_stamp, 4, 19, content), (text,)
+            elif kind == "assistant":
+                content = _bytes(1, text) + _bytes(8, text) + _bytes(6, "msg_" + uuid.uuid4().hex)
+                yield _MODEL, _step(_MODEL, original_stamp, 2, 20, content), (text,)
+            else:
+                call = calls.pop(entry.tool_id)
+                title = f"Historical tool: {call.name}" + (" (failed)" if entry.error else "")
+                arguments = "\n".join(f"    {line}" for line in call.text.splitlines())
+                output = "\n".join(f"    {line}" for line in entry.text.splitlines())
+                render = _bytes(1, title) + _bytes(2, f"Arguments\n\n{arguments}\n\nResult\n\n{output}")
+                content = _bytes(2, _bytes(1, text) + _bytes(3, render))
+                yield (_GENERIC, _step(_GENERIC, original_stamp, 2, 140, content, _chat_tool_call(call)),
+                       (entry.tool_id.encode(), text))
+
+
+def _step(kind: int, stamp: bytes, source: int, field: int, content: bytes, tool: bytes = b"") -> bytes:
+    metadata = _bytes(1, stamp) + _int(3, source)
+    if tool:
+        metadata += _bytes(4, tool)
+    return _int(1, kind) + _int(4, 3) + _bytes(5, metadata) + _bytes(field, content)
+
+
+def _trajectory(sid: str, steps: list[tuple[int, bytes, tuple[bytes, ...]]],
+                stamp: bytes, workspace: str) -> bytes:
     metadata = _bytes(2, stamp) + _bytes(6, sid)
     if workspace:
         metadata += _bytes(7, workspace)
-    steps = bytearray()
-    for role, text in messages:
-        content = (_bytes(19, _bytes(1, text) + _bytes(2, text))
-                   if role == "user" else _bytes(20, _bytes(1, text)))
-        step = _int(1, _ROLE_TYPES[role]) + _int(4, 3) + _bytes(5, _bytes(1, stamp)) + content
-        steps.extend(_bytes(2, step))
-    return _bytes(1, sid) + _bytes(6, sid) + _int(4, 4) + _int(8, 1) + _bytes(7, metadata) + steps
+    encoded = b"".join(_bytes(2, payload) for _, payload, _ in steps)
+    return _bytes(1, sid) + _bytes(6, sid) + _int(4, 4) + _int(8, 1) + _bytes(7, metadata) + encoded
 
 
-def _seed(sdk: Path, stage: Path, sid: str, trajectory: bytes) -> Path:
+def _seed(sdk: Path, stage: Path, sid: str, trajectory: bytes, workspace: str) -> Path:
     private = stage / "home"
     private.mkdir()
     try:
         result = subprocess.run(
-            [str(sdk), "-I", str(Path(__file__).with_name("_antigravity_harness.py")), str(stage), sid],
+            [str(sdk), "-I", str(Path(__file__).with_name("_antigravity_harness.py")), str(stage), sid, workspace],
             input=converter._zstd().compress(trajectory), capture_output=True, timeout=35,
             env={**os.environ, "HOME": str(private), "USERPROFILE": str(private)},
-            cwd=stage, creationflags=subprocess.CREATE_NO_WINDOW,
+            cwd=workspace or stage, creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except subprocess.TimeoutExpired as err:
         raise RuntimeError("The Antigravity SDK did not finish creating the local conversation.") from err
@@ -112,24 +161,24 @@ def _seed(sdk: Path, stage: Path, sid: str, trajectory: bytes) -> Path:
     return stage / "store" / f"{sid}.db"
 
 
-def _validate(path: Path, sid: str, messages: tuple[tuple[str, str], ...]) -> None:
+def _validate(path: Path, sid: str, steps: list[tuple[int, bytes, tuple[bytes, ...]]]) -> None:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if db.execute("SELECT cascade_id FROM trajectory_meta").fetchall() != [(sid,)]:
             raise RuntimeError("The SDK wrote an unexpected conversation ID.")
         rows = db.execute("SELECT step_type, status, step_payload FROM steps ORDER BY idx").fetchall()
-        if len(rows) != len(messages):
-            raise RuntimeError("The SDK did not persist every imported message.")
-        for (kind, status, payload), (role, text) in zip(rows, messages, strict=True):
-            if kind != _ROLE_TYPES[role] or status != 3 or text.encode("utf-8", errors="replace") not in (payload or b""):
+        if len(rows) != len(steps):
+            raise RuntimeError("The SDK did not persist every imported step.")
+        for (kind, status, payload), (expected, _, fragments) in zip(rows, steps, strict=True):
+            if kind != expected or status != 3 or any(value not in (payload or b"") for value in fragments):
                 raise RuntimeError("A native step did not match the reviewed conversation.")
 
 
-def import_conversation(home: Path, messages: tuple[tuple[str, str], ...],
+def import_conversation(home: Path, history: tuple[Entry, ...],
                         title: str, cwd: str) -> tuple[str, Path]:
     problem = unavailable(home)
     if problem:
         raise RuntimeError(problem)
-    if not any(role == "user" for role, _ in messages):
+    if not any(entry.kind == "user" for entry in history):
         raise RuntimeError("A native conversation needs at least one visible user message.")
     try:
         _closed()
@@ -140,11 +189,13 @@ def import_conversation(home: Path, messages: tuple[tuple[str, str], ...],
     sid = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     stamp = _int(1, int(now.timestamp())) + _int(2, now.microsecond * 1000)
-    workspace = Path(cwd).resolve().as_uri() if cwd and Path(cwd).is_dir() else ""
-    preview = next(text for role, text in messages if role == "user")
+    directory = Path(cwd).resolve() if cwd and Path(cwd).is_dir() else None
+    workspace = directory.as_uri() if directory else ""
+    steps = list(_saved_steps(history, stamp))
+    preview = next(entry.text for entry in history if entry.kind == "user")
     title = " ".join((title or preview).split())[:160]
-    last_user = max(i for i, (role, _) in enumerate(messages) if role == "user")
-    summary = (_bytes(1, title) + _int(2, len(messages)) + _bytes(3, stamp) + _bytes(4, sid)
+    last_user = max(i for i, (kind, _, _) in enumerate(steps) if kind == _USER)
+    summary = (_bytes(1, title) + _int(2, len(steps)) + _bytes(3, stamp) + _bytes(4, sid)
                + _bytes(7, stamp) + _bytes(10, stamp) + _int(16, last_user)
                + _int(20, 1) + _int(22, 4) + _int(26, 1))
     if workspace:
@@ -154,13 +205,14 @@ def import_conversation(home: Path, messages: tuple[tuple[str, str], ...],
     try:
         with tempfile.TemporaryDirectory(prefix=".contextbridge-", dir=dest.parent) as tmp:
             stage = Path(tmp)
-            generated = _seed(sdk, stage, sid, _trajectory(sid, messages, stamp, workspace))
+            generated = _seed(sdk, stage, sid, _trajectory(sid, steps, stamp, workspace),
+                              str(directory) if directory else "")
             pending = stage / "verified.db"
             # Publish a standalone snapshot, so the SDK database's WAL isn't needed.
             with closing(sqlite3.connect(generated.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
                     closing(sqlite3.connect(pending)) as target:
                 source.backup(target)
-            _validate(pending, sid, messages)
+            _validate(pending, sid, steps)
             with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=rw", uri=True, timeout=2)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 _closed()
@@ -170,7 +222,7 @@ def import_conversation(home: Path, messages: tuple[tuple[str, str], ...],
                         "INSERT INTO conversation_summaries (conversation_id,title,preview,step_count,"
                         "last_modified_time,workspace_uris,status,last_user_input_time,"
                         "last_user_input_step_index,app_data_dir,raw_summary) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (sid, title, preview[:240], len(messages), now.isoformat(),
+                        (sid, title, preview[:240], len(steps), now.isoformat(),
                          json.dumps([workspace]) if workspace else "[]", "CASCADE_RUN_STATUS_IDLE",
                          now.isoformat(), last_user, "antigravity", summary),
                     )

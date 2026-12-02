@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from . import antigravity_import, context_note, converter
+from . import antigravity_history, antigravity_import, context_note, converter
 from . import desktop_register
 from .context_budget import bound_record, estimate_tokens
 from .history_summary import _fit_bytes, claude_summary, evidence_turns, offline_digest
@@ -127,7 +127,7 @@ class HandoffPlan:
     estimated_after: int | None = None
     summary_note: str = ""
     context_note: str = ""
-    native_messages: tuple[tuple[str, str], ...] = ()
+    native_history: tuple[antigravity_history.Entry, ...] = ()
     # State to re-check at execution.
     source_state: tuple[int, int] | None = None
     dest_state: tuple[int, int] | None = None
@@ -271,19 +271,27 @@ class HandoffEngine:
         if plan.can_execute:
             try:
                 plan.source_state = scan.file_state(source.path)
-                messages = context_note.visible_messages(source)
-                if native and not any(role == "user" for role, _ in messages):
-                    raise ValueError("The source needs at least one visible user message.")
-                draft = context_note.build(source, options.context_budget, messages=messages)
+                if native:
+                    history = antigravity_history.read(source)
+                    if not any(entry.kind == "user" for entry in history):
+                        raise ValueError("The source needs at least one visible user message.")
+                else:
+                    draft = context_note.build(source, options.context_budget)
             except (OSError, ValueError, RuntimeError, EOFError) as err:
                 plan.blocked = f"Could not prepare the conversation: {err}"
             else:
-                plan.context_note = draft.text
                 if native:
-                    plan.native_messages = messages
-                plan.budget = draft.budget
-                plan.new_human, plan.new_assistant = draft.human, draft.assistant
-                plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
+                    plan.native_history = history
+                    plan.context_note = antigravity_history.preview(history)
+                    plan.new_human = sum(entry.kind == "user" for entry in history)
+                    plan.new_assistant = sum(entry.kind == "assistant" for entry in history)
+                    plan.stats = {kind: sum(entry.kind == kind for entry in history)
+                                  for kind in ("tool_call", "tool_result")}
+                else:
+                    plan.context_note = draft.text
+                    plan.budget = draft.budget
+                    plan.new_human, plan.new_assistant = draft.human, draft.assistant
+                    plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
         return plan
 
     def _codex_strategies(self, s: Session, a: Assessment, sessions: dict) -> list[StrategyOption]:
@@ -787,12 +795,12 @@ class HandoffEngine:
             say("Creating and checking the local Antigravity conversation…")
             self._check_cancel(cancel)
             sid, path = antigravity_import.import_conversation(
-                self.roots.antigravity_home, plan.native_messages, plan.source.title, plan.source.cwd)
+                self.roots.antigravity_home, plan.native_history, plan.source.title, plan.source.cwd)
             return _Outcome(
                 status="native_imported", dest_id=sid, dest_path=str(path),
                 title=plan.source.title, budget=plan.budget, new_human=plan.new_human,
-                new_assistant=plan.new_assistant,
-                validation=["Verified separate user and assistant steps before registration."],
+                new_assistant=plan.new_assistant, stats=plan.stats,
+                validation=["Verified the saved message and tool steps before registration."],
                 follow_up=["Open Antigravity Desktop and select the imported session in the sidebar. "
                            "Check its workspace before continuing."],
             )

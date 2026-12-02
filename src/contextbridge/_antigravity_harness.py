@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 
-async def seed(stage: Path, session_id: str, payload: bytes) -> None:
+async def seed(stage: Path, session_id: str, workspace: str, payload: bytes) -> None:
     if importlib.metadata.version("google-antigravity") != "0.1.24":
         raise RuntimeError("Native import requires Antigravity SDK 0.1.24.")
     from google.antigravity import Agent, LocalAgentConfig
@@ -28,10 +28,11 @@ async def seed(stage: Path, session_id: str, payload: bytes) -> None:
         env={"GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:1"},
         save_dir=str(stage / "store"),
         app_data_dir=str(stage / "data"),
+        workspaces=[workspace] if workspace else None,
     )
     async with Agent(config):
         pass
 
 
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(seed(Path(sys.argv[1]), sys.argv[2], sys.stdin.buffer.read()), 25))
+    asyncio.run(asyncio.wait_for(seed(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.stdin.buffer.read()), 25))

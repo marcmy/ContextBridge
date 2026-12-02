@@ -99,7 +99,7 @@ class HandoffDialog(QDialog):
         self._busy = False
         heading = f"Prepare for {target.label}" if self.is_antigravity_handoff else f"Send to {target.label}"
         if self.imports_antigravity:
-            heading = "Import into Antigravity"
+            heading = "Send to Antigravity"
         self.setWindowTitle(heading)
         self.setMinimumSize(720, 620)
         self.resize(780, 680)
@@ -190,8 +190,8 @@ class HandoffDialog(QDialog):
         box.addWidget(self.numbers)
 
         if self.imports_antigravity:
-            box.addWidget(label("Includes all visible user and assistant messages. Quit Antigravity "
-                                "Desktop before importing.", wrap=True))
+            box.addWidget(label("Includes the visible conversation and recorded tool activity. "
+                                "Quit Antigravity Desktop before transferring.", wrap=True))
             box.addStretch(1)
             return scroll(body)
 
@@ -385,7 +385,7 @@ class HandoffDialog(QDialog):
         ready = plan is not None and plan.can_execute and not planning
         if index == 2:
             if self.imports_antigravity:
-                self.next_button.setText("Import conversation")
+                self.next_button.setText("Start transfer")
             else:
                 self.next_button.setText("Save context draft" if self.is_antigravity_handoff else "Start transfer")
             needs_ai = self._ai_applies() and self.options.summary_mode == "claude"
@@ -618,6 +618,9 @@ class HandoffDialog(QDialog):
                 lines.append(f"Earlier history covers {plan.summary.get('turns', 0)} human turn(s).")
             verb = "Includes" if self.is_antigravity_handoff else "Transfers"
             lines.append(f"{verb} {plan.new_human} human turn(s) and {plan.new_assistant} assistant message(s).")
+            if self.imports_antigravity:
+                lines.append(f"Includes {plan.stats.get('tool_call', 0)} tool call(s) and "
+                             f"{plan.stats.get('tool_result', 0)} recorded result(s).")
             if plan.summary_note:
                 lines.append(f'<span style="color:{c.muted};">{escape(plan.summary_note)}</span>')
         self.numbers_text.setText("<br>".join(lines))

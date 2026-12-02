@@ -159,14 +159,16 @@ class TestHandoffDialog(GuiCase):
         self.assertEqual(dialog.pages.currentIndex(), 1)
         QTest.mouseClick(dialog.next_button, Qt.LeftButton)
         self.assertEqual(dialog.pages.currentIndex(), 2)
-        self.assertEqual(dialog.next_button.text(), "Import conversation")
+        self.assertEqual(dialog.next_button.text(), "Start transfer")
         self.assertIn("Inspect the renderer", dialog.confirm_text.toPlainText())
         with patch("contextbridge.antigravity_import.import_conversation",
                    return_value=("native-id", self.box.root / "native.db")) as create:
             QTest.mouseClick(dialog.next_button, Qt.LeftButton)
             pump(lambda: dialog.report is not None)
-        self.assertEqual(create.call_args.args[1],
-                         (("user", "Inspect the renderer"), ("assistant", "Found the render loop")))
+        steps = create.call_args.args[1]
+        self.assertEqual([(step.kind, step.text) for step in steps if step.kind in ("user", "assistant")],
+                         [("user", "Inspect the renderer"), ("assistant", "Found the render loop")])
+        self.assertEqual(sum(step.kind == "tool_result" for step in steps), 1)
         self.assertEqual(dialog.report.status, "native_imported")
         self.assertTrue(dialog.open_destination.isVisibleTo(dialog))
         self.assertFalse(dialog.copy_resume.isVisibleTo(dialog))

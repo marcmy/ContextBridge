@@ -47,8 +47,8 @@ HEAD and uncommitted changes. ContextBridge never resets, cleans or stashes anyt
 
 ## Google Antigravity Desktop
 
-Choose **Import into Antigravity** on a Codex or Claude conversation. Quit Antigravity Desktop,
-review the messages, and click **Import conversation**. Reopen Antigravity and select the new
+Choose **Send to Antigravity** on a Codex or Claude conversation. Quit Antigravity Desktop,
+review the messages and tool activity, and click **Start transfer**. Reopen Antigravity and select the new
 conversation in the sidebar. Check the workspace before continuing.
 
 Native import is verified on Windows with Antigravity Desktop **2.37.0** and Python SDK
@@ -59,8 +59,9 @@ uv venv --python 3.12 "$env:LOCALAPPDATA\AntigravitySDK\.venv"
 uv pip install --python "$env:LOCALAPPDATA\AntigravitySDK\.venv\Scripts\python.exe" "google-antigravity==0.1.24"
 ```
 
-A native import writes all visible user and assistant messages as separate turns, locally.
-Model reasoning, tool activity, and attachments are omitted. To turn an old saved Antigravity
+A native import writes visible user messages, assistant progress and replies, and paired tool
+calls and results locally. Desktop groups historical tool cards under **Worked for…**. Model
+reasoning and attachments are omitted. To turn an old saved Antigravity
 draft into a native conversation, select it under **Imports and cleanup → Transfers**
 and click **Review native import**.
 
