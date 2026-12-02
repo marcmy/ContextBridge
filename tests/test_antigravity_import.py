@@ -38,6 +38,8 @@ class TestNativeRegistration(unittest.TestCase):
         with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("CREATE TABLE trajectory_meta(cascade_id)")
             conn.execute("INSERT INTO trajectory_meta VALUES (?)", (sid,))
+            conn.execute("CREATE TABLE trajectory_metadata_blob(id, data)")
+            conn.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (b"\x12\x00",))
             conn.execute("CREATE TABLE steps(idx, step_type, status, step_payload)")
             conn.executemany("INSERT INTO steps VALUES (?,?,3,?)",
                              [(i, kind, payload) for i, (kind, payload, _)
@@ -56,6 +58,9 @@ class TestNativeRegistration(unittest.TestCase):
                              [(sid, "Native history", 5, "outside-of-project")])
         self.assertEqual((self.home / "annotations" / f"{sid}.pbtxt").read_text(encoding="utf-8"),
                          'title:"Native history"\n')
+        with closing(sqlite3.connect(path)) as conn:
+            metadata, = conn.execute("SELECT data FROM trajectory_metadata_blob").fetchone()
+        self.assertEqual(metadata, b"\x12\x00" + imports._bytes(18, "outside-of-project"))
 
     def test_creates_once_and_reuses_matching_git_project(self):
         workspace = self.home.parent / "Video Renderer"

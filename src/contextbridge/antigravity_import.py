@@ -150,6 +150,18 @@ def _trajectory(sid: str, steps: list[tuple[int, bytes, tuple[bytes, ...]]], met
     return _bytes(1, sid) + _bytes(6, sid) + _int(4, 4) + _int(8, 1) + _bytes(7, metadata) + encoded
 
 
+def _assign_project(db: sqlite3.Connection, project_id: str) -> None:
+    # The SDK reconstructs metadata during seeding and discards the incoming project ID.
+    # Desktop rebuilds its index from this row on startup. Proto singular fields use
+    # the last value, so writing the ID preserves all other SDK-generated metadata.
+    row = db.execute("SELECT data FROM trajectory_metadata_blob WHERE id='main'").fetchone()
+    if not row or not isinstance(row[0], bytes):
+        raise RuntimeError("The SDK did not persist native conversation metadata.")
+    with db:
+        db.execute("UPDATE trajectory_metadata_blob SET data=? WHERE id='main'",
+                   (row[0] + _bytes(18, project_id),))
+
+
 def _seed(sdk: Path, stage: Path, sid: str, trajectory: bytes, workspace: str) -> Path:
     private = stage / "home"
     private.mkdir()
@@ -235,6 +247,7 @@ def import_conversation(home: Path, history: tuple[Entry, ...],
             with closing(sqlite3.connect(generated.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
                     closing(sqlite3.connect(pending)) as target:
                 source.backup(target)
+                _assign_project(target, project.id)
             _validate(pending, sid, steps)
             title_file = stage / "title.pbtxt"
             title_file.write_text("title:" + json.dumps(title, ensure_ascii=False) + "\n", encoding="utf-8")
