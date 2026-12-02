@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from helpers import CLAUDE, CODEX, SandboxCase
+from contextbridge import converter
 from contextbridge.handoff import HandoffError
 from contextbridge.models import Provider
 
@@ -87,3 +88,25 @@ class TestAntigravity(SandboxCase):
         with self.assertRaisesRegex(HandoffError, "source session changed"):
             self.app.execute(plan)
         self.assertFalse(self.app.store.transfers())
+
+    def test_older_claude_imports_keep_visible_replies_and_drop_reasoning(self):
+        sid = self.box.claude_session(("Keep this request", "Keep this reply"))
+        path = self.box.find_claude(sid)
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        reply = records[-1]
+        reply["message"]["model"] = converter.IMPORT_MODEL
+        reply["message"]["content"] += [
+            {"type": "text", "text": "  _(codex reasoning)_ Private summary"},
+            {"type": "thinking", "thinking": "Private Claude thinking"},
+            {"type": "text", "text": " Additional visible reply"},
+        ]
+        records.append({**reply, "message": {**reply["message"],
+                        "content": "_(codex reasoning)_ Private standalone summary"}})
+        path.write_text("\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+        plan = self.app.plan(self.get(CLAUDE, sid), ANTIGRAVITY, self.options())
+        self.assertTrue(plan.can_execute, plan.blocked)
+        self.assertEqual(plan.new_assistant, 1)
+        self.assertIn("Keep this reply Additional visible reply", plan.context_note)
+        self.assertNotIn("Private", plan.context_note)
+        result = self.app.execute(plan)
+        self.assertEqual(Path(result.delta_path).read_text(encoding="utf-8"), plan.context_note)

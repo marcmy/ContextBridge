@@ -46,10 +46,12 @@ HEAD and uncommitted changes. ContextBridge never resets, cleans or stashes anyt
 
 ## Google Antigravity Desktop
 
-Choose **Send to Antigravity** on a Codex or Claude conversation. To go the other way, filter
+Choose **Prepare for Antigravity** on a Codex or Claude conversation. To go the other way, filter
 **Sessions** by **Antigravity**, select a conversation with a local text transcript, and choose
-Codex or Claude. Review the draft, save it, then use **Copy context draft** and paste it into a
-new conversation in the destination's workspace. **Open in Antigravity** launches the desktop app.
+Codex or Claude. Review the draft and save it. **Copy draft and open Antigravity** copies the draft
+and launches the desktop app. Select the matching project, press **Ctrl+N**, paste the draft, and
+submit it to create the conversation. To revisit a saved handoff, select it under
+**Imports and cleanup → Transfers** and click **Review fresh draft**.
 
 The draft contains visible user and assistant text. It leaves out tool traffic, attachments,
 and model reasoning, and keeps the most recent text within the selected budget. The default is

@@ -771,8 +771,8 @@ class HandoffEngine:
             self._check_cancel(cancel)
             path = self.roots.deltas_dir / f"context-{uuid.uuid4().hex}.md"
             converter.atomic_write_bytes(path, plan.context_note.encode("utf-8"))
-            follow_up = [f"Open a new {plan.target.label} conversation in the source workspace, "
-                         "then paste the context draft and submit it when ready."]
+            follow_up = [f"To create a conversation in {plan.target.label}, open a new conversation "
+                         "in the source workspace, then paste and submit the draft."]
             return _Outcome(status="draft_ready", delta_path=str(path), budget=plan.budget,
                             new_human=plan.new_human, new_assistant=plan.new_assistant,
                             follow_up=follow_up)

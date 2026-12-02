@@ -94,14 +94,15 @@ class HandoffDialog(QDialog):
         self.cancel_event = threading.Event()
         self._generation = 0
         self._busy = False
-        self.setWindowTitle(f"Send to {target.label}")
+        heading = f"Prepare for {target.label}" if self.is_draft else f"Send to {target.label}"
+        self.setWindowTitle(heading)
         self.setMinimumSize(720, 620)
         self.resize(780, 680)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 14)
         root.setSpacing(10)
-        title = label(f"Send to {target.label}", "h1")
+        title = label(heading, "h1")
         root.addWidget(title)
         route = QLabel(
             f'<span style="color:{provider_color(session.provider.value)}; font-weight:600;">'
@@ -322,6 +323,9 @@ class HandoffDialog(QDialog):
         box.addWidget(self.progress)
         self.result_title = label("Working…", "h2", wrap=True)
         box.addWidget(self.result_title)
+        self.draft_next = label("", wrap=True)
+        self.draft_next.hide()
+        box.addWidget(self.draft_next)
         self.result_text = QTextBrowser()
         self.result_text.setOpenExternalLinks(False)
         box.addWidget(self.result_text, 1)
@@ -676,13 +680,21 @@ class HandoffDialog(QDialog):
         self.close_button.setText("Close")
         titles = {"committed": "Transferred and checked", "cancelled": "Cancelled before writing",
                   "assisted_pending": "One manual step left", "failed": "The transfer did not complete",
-                  "draft_ready": "Context draft ready"}
+                  "draft_ready": "Draft saved locally"}
         self.result_title.setText(titles.get(report.status, report.status))
         self.result_text.setMarkdown(report.to_markdown())
         ok = report.status == "committed" and bool(report.dest_id)
         draft = report.status == "draft_ready"
-        self.open_destination.setVisible(ok or (draft and self.target is Provider.ANTIGRAVITY))
-        self.open_destination.setText(f"Open in {self.target.label}")
+        to_antigravity = draft and self.target is Provider.ANTIGRAVITY
+        self.draft_next.setVisible(draft)
+        if draft:
+            steps = ("Click Copy draft and open Antigravity. In your project, press Ctrl+N for a new "
+                     "conversation, paste the draft, and send it to make the conversation appear."
+                     if to_antigravity else report.follow_up[0])
+            self.draft_next.setText(steps)
+        self.open_destination.setVisible(ok or to_antigravity)
+        self.open_destination.setText("Copy draft and open Antigravity" if to_antigravity
+                                      else f"Open in {self.target.label}")
         self.copy_resume.setVisible(ok or draft)
         self.copy_resume.setText("Copy context draft" if draft else "Copy resume command")
         self.open_report.setVisible(bool(report.report_path))
@@ -695,13 +707,15 @@ class HandoffDialog(QDialog):
         if self.report:
             try:
                 if self.report.status == "draft_ready" and self.target is Provider.ANTIGRAVITY:
+                    self._copy_resume()
                     open_desktop()
                     return
                 if not self.report.dest_id:
                     return
                 open_in_terminal(self.target, self.report.dest_id, self._dest_cwd())
             except (OSError, ValueError) as err:
-                self.result_title.setText(str(err))
+                prefix = ("Draft copied. " if self.report.status == "draft_ready" else "")
+                self.result_title.setText(prefix + str(err))
 
     def _copy_resume(self) -> None:
         if self.report and self.report.status == "draft_ready" and self.plan:
