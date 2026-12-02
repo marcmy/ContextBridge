@@ -167,6 +167,12 @@ class TestHandoffDialog(GuiCase):
         self.assertTrue(dialog.open_destination.isVisibleTo(dialog))
         QTest.mouseClick(dialog.copy_resume, Qt.LeftButton)
         self.assertEqual(self.qapp.clipboard().text(), preview)
+        self.qapp.clipboard().clear()
+        with patch("contextbridge.ui.handoff_dialog.open_desktop") as launch:
+            QTest.mouseClick(dialog.open_destination, Qt.LeftButton)
+        launch.assert_called_once_with()
+        self.assertEqual(self.qapp.clipboard().text(), preview)
+        self.assertIn("Ctrl+N", dialog.draft_next.text())
 
     def test_claude_to_codex_through_the_dialog(self):
         sid = self.box.claude_session(("Write the installer", "done"))

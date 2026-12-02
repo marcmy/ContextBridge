@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import antigravity, converter, scan
+from .history_summary import is_legacy_codex_reasoning
 from .lineage import codex_records_after
 from .models import Provider, Session
 
@@ -16,6 +17,15 @@ class ContextNote:
     budget: dict
     human: int
     assistant: int
+
+
+def _assistant_text(content: str | list | None) -> str:
+    if isinstance(content, list):
+        content = [block for block in content
+                   if not (isinstance(block, dict) and block.get("type") == "text"
+                           and is_legacy_codex_reasoning(str(block.get("text", ""))))]
+    text = converter.text_of(content)
+    return "" if is_legacy_codex_reasoning(text) else text
 
 
 def _messages(source: Session):
@@ -33,7 +43,7 @@ def _messages(source: Session):
             elif role == "assistant":
                 msg = record.get("message") or {}
                 if msg.get("model") != "<synthetic>":
-                    yield role, converter.text_of(msg.get("content"))
+                    yield role, _assistant_text(msg.get("content"))
     else:
         chain = source.raw.get("lineage") or [(source.path, None)]
         records, problem = codex_records_after({**source.raw, "lineage": chain}, str(chain[0][0]), 0)
@@ -46,7 +56,7 @@ def _messages(source: Session):
             role = msg.get("role")
             if msg.get("type") != "message" or role not in ("user", "assistant"):
                 continue
-            body = converter.text_of(msg.get("content"))
+            body = converter.text_of(msg.get("content")) if role == "user" else _assistant_text(msg.get("content"))
             if role == "user":
                 body = converter.split_user_message(body)[1]
                 if body.lstrip().startswith(converter.NOT_HUMAN_PREFIXES):

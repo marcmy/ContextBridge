@@ -17,11 +17,12 @@ from .workers import run_task
 
 STATUS_TEXT = {"committed": "Completed", "failed": "Failed", "cancelled": "Cancelled",
                "writing": "In progress", "interrupted": "Interrupted",
-               "assisted_pending": "Waiting on Codex", "draft_ready": "Context draft ready"}
+               "assisted_pending": "Waiting on Codex", "draft_ready": "Saved locally"}
 STRATEGY_TEXT = {"new_session": "New session", "append": "Append new turns", "merge": "Merge diverged turns", "replace": "Rebuild in place",
                  "continuation": "Separate continuation", "native_import": "Codex importer",
                  "native_refresh": "Codex importer update", "delta_import": "Handoff (new work only)",
-                 "delta_full": "Whole session", "delta_refresh": "Handoff update"}
+                 "delta_full": "Whole session", "delta_refresh": "Handoff update",
+                 "context_note": "Context draft"}
 KIND_TEXT = {"circular_copy": "Circular re-import", "repeat_import": "Imported twice",
              "content_overlap": "Same opening turns", "internal_import": "Import of an internal agent"}
 
@@ -29,6 +30,7 @@ KIND_TEXT = {"circular_copy": "Circular re-import", "repeat_import": "Imported t
 class ManagePage(QWidget):
     changed = Signal()
     show_session = Signal(object)
+    review_draft = Signal(object, object)
 
     def __init__(self, bridge: ContextBridge, parent=None):
         super().__init__(parent)
@@ -48,11 +50,16 @@ class ManagePage(QWidget):
         row = QHBoxLayout()
         self.open_report = QPushButton("Open report")
         self.open_report.clicked.connect(self._open_report)
+        self.review_draft_button = QPushButton("Review fresh draft")
+        self.review_draft_button.setEnabled(False)
+        self.review_draft_button.clicked.connect(self._review_draft)
         row.addStretch(1)
+        row.addWidget(self.review_draft_button)
         row.addWidget(self.open_report)
         box.addLayout(row)
         self.tabs.addTab(transfers, "Transfers")
         self.transfer_table.itemDoubleClicked.connect(lambda _item: self._open_report())
+        self.transfer_table.itemSelectionChanged.connect(self._transfer_selected)
 
         # Duplicates
         duplicates = QWidget()
@@ -128,8 +135,7 @@ class ManagePage(QWidget):
             status = t["status"]
             color = {"committed": c.ok, "failed": c.danger, "interrupted": c.danger,
                      "assisted_pending": c.warn}.get(status, c.muted)
-            self.transfer_table.setItem(i, 0, cell((t["started_at"] or "")[:16].replace("T", " "),
-                                                   data=t.get("report_path")))
+            self.transfer_table.setItem(i, 0, cell((t["started_at"] or "")[:16].replace("T", " "), data=t))
             self.transfer_table.setItem(i, 1, cell(STATUS_TEXT.get(status, status), color))
             self.transfer_table.setItem(i, 2, cell(f"{t['src_provider'].title()} {t['src_id'][:13]}",
                                                    provider_color(t["src_provider"]), t["src_id"]))
@@ -139,6 +145,7 @@ class ManagePage(QWidget):
             self.transfer_table.setItem(i, 4, cell(STRATEGY_TEXT.get(t["strategy"], t["strategy"])))
             self.transfer_table.setItem(i, 5, cell((t.get("error") or "").split("\n")[0],
                                                    c.danger if t.get("error") else None, t.get("error") or ""))
+        self._transfer_selected()
 
     def _fill_duplicates(self, rows: list[DuplicateCandidate]) -> None:
         c = colors()
@@ -215,10 +222,28 @@ class ManagePage(QWidget):
         QMessageBox.warning(self, "Not done", message)
         self._duplicate_selected()
 
-    def _open_report(self) -> None:
+    def _selected_transfer(self) -> dict:
         row = self.transfer_table.currentRow()
         item = self.transfer_table.item(row, 0) if row >= 0 else None
-        path = item.data(Qt.UserRole) if item else None
+        return (item.data(Qt.UserRole) or {}) if item else {}
+
+    def _draft_source(self, transfer: dict):
+        if transfer.get("status") == "draft_ready":
+            return self.snapshot.by_key.get((transfer["src_provider"], transfer["src_id"]))
+        return None
+
+    def _transfer_selected(self) -> None:
+        source = self._draft_source(self._selected_transfer())
+        self.review_draft_button.setEnabled(source is not None and source.path is not None)
+
+    def _review_draft(self) -> None:
+        transfer = self._selected_transfer()
+        source = self._draft_source(transfer)
+        if source is not None:
+            self.review_draft.emit(source, Provider(transfer["dst_provider"]))
+
+    def _open_report(self) -> None:
+        path = self._selected_transfer().get("report_path")
         if path and Path(path).is_file():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 

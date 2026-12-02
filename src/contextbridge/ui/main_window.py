@@ -39,6 +39,7 @@ class MainWindow(QMainWindow):
         self.manage = ManagePage(bridge)
         self.manage.changed.connect(self.refresh)
         self.manage.show_session.connect(self._reveal)
+        self.manage.review_draft.connect(self.open_handoff)
         self.pages.addWidget(self._wrap_manage())
         layout.addWidget(self.pages, 1)
         self.setCentralWidget(root)

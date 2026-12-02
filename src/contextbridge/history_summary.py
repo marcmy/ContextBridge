@@ -36,6 +36,11 @@ SIGNAL = re.compile(
 )
 
 
+def is_legacy_codex_reasoning(text: str) -> bool:
+    """Older imports stored Codex reasoning as a specially marked text block."""
+    return text.lstrip().startswith("_(codex reasoning)_")
+
+
 def message_text(rec: dict) -> str:
     msg = rec.get("message") or {}
     content = msg.get("content") or ""
@@ -100,7 +105,7 @@ def evidence_turns(records: list[dict]) -> list[dict]:
                         continue
                     if block.get("type") == "text":
                         value = str(block.get("text", "")).strip()
-                        if value and not value.startswith("_(codex reasoning)_"):
+                        if value and not is_legacy_codex_reasoning(value):
                             current["assistant"].append(value)
                     elif block.get("type") == "tool_use":
                         current["tools"].append(message_text({"message": {"content": [block]}}))
