@@ -64,12 +64,16 @@ def _messages(source: Session):
             yield role, body
 
 
-def build(source: Session, budget: int | None) -> ContextNote:
+def visible_messages(source: Session) -> tuple[tuple[str, str], ...]:
+    return tuple((role, body) for role, body in _messages(source) if body.strip())
+
+
+def build(source: Session, budget: int | None, *,
+          messages: tuple[tuple[str, str], ...] | None = None) -> ContextNote:
     blocks = []
-    for role, body in _messages(source):
-        if body.strip():
-            text = "\n".join(f"> {line}" for line in body.strip().splitlines())
-            blocks.append((role, f"\n{role.title()}\n{text}\n".encode("utf-8", errors="replace")))
+    for role, body in visible_messages(source) if messages is None else messages:
+        text = "\n".join(f"> {line}" for line in body.strip().splitlines())
+        blocks.append((role, f"\n{role.title()}\n{text}\n".encode("utf-8", errors="replace")))
     if not blocks:
         raise ValueError("The source transcript contains no visible user or assistant text.")
 

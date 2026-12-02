@@ -85,16 +85,21 @@ class HandoffDialog(QDialog):
         self.bridge = bridge
         self.session = session
         self.target = target
-        self.is_draft = Provider.ANTIGRAVITY in (session.provider, target)
+        self.is_antigravity_handoff = Provider.ANTIGRAVITY in (session.provider, target)
+        self.imports_antigravity = target is Provider.ANTIGRAVITY
         self.plan: HandoffPlan | None = None
         self.report: HandoffReport | None = None
         self.options = (HandoffOptions(context_budget=DEFAULT_BUDGET, summary_mode="off")
-                        if self.is_draft else saved_options())
+                        if self.is_antigravity_handoff else saved_options())
+        if self.imports_antigravity:
+            self.options = replace(self.options, context_budget=None)
         self.strategy: str | None = None
         self.cancel_event = threading.Event()
         self._generation = 0
         self._busy = False
-        heading = f"Prepare for {target.label}" if self.is_draft else f"Send to {target.label}"
+        heading = f"Prepare for {target.label}" if self.is_antigravity_handoff else f"Send to {target.label}"
+        if self.imports_antigravity:
+            heading = "Import into Antigravity"
         self.setWindowTitle(heading)
         self.setMinimumSize(720, 620)
         self.resize(780, 680)
@@ -184,7 +189,13 @@ class HandoffDialog(QDialog):
         numbers_box.addWidget(self.numbers_text)
         box.addWidget(self.numbers)
 
-        if self.is_draft:
+        if self.imports_antigravity:
+            box.addWidget(label("Includes all visible user and assistant messages. Quit Antigravity "
+                                "Desktop before importing.", wrap=True))
+            box.addStretch(1)
+            return scroll(body)
+
+        if self.is_antigravity_handoff:
             form = QFormLayout()
             self.draft_budget = QSpinBox()
             self.draft_budget.setRange(5000, 400_000)
@@ -373,7 +384,10 @@ class HandoffDialog(QDialog):
         self.close_button.setText("Cancel")
         ready = plan is not None and plan.can_execute and not planning
         if index == 2:
-            self.next_button.setText("Save context draft" if self.is_draft else "Start transfer")
+            if self.imports_antigravity:
+                self.next_button.setText("Import conversation")
+            else:
+                self.next_button.setText("Save context draft" if self.is_antigravity_handoff else "Start transfer")
             needs_ai = self._ai_applies() and self.options.summary_mode == "claude"
             ready = ready and (not needs_ai or self.options.summary_authorized)
         else:
@@ -405,7 +419,7 @@ class HandoffDialog(QDialog):
 
     # -- options -----------------------------------------------------------------------
     def _load_options_into_form(self) -> None:
-        if self.is_draft:
+        if self.is_antigravity_handoff:
             return
         o = self.options
         widgets = (self.budget, self.budget_custom, self.max_tool, self.mode, self.keep_dev,
@@ -452,7 +466,9 @@ class HandoffDialog(QDialog):
             self._form_changed()
 
     def _read_form(self) -> HandoffOptions:
-        if self.is_draft:
+        if self.imports_antigravity:
+            return self.options
+        if self.is_antigravity_handoff:
             return replace(self.options, context_budget=self.draft_budget.value())
         selected = self.budget.currentData()
         budget = self.budget_custom.value() if selected == -1 else selected
@@ -468,7 +484,7 @@ class HandoffDialog(QDialog):
             register_desktop=self.desktop.isChecked())
 
     def _form_changed(self, *_args) -> None:
-        if not self.is_draft:
+        if not self.is_antigravity_handoff:
             self.budget_custom.setVisible(self.budget.currentData() == -1)
             self.ai_frame.setVisible(self.summary_mode.currentData() == "claude")
             self._sync_summary_file()
@@ -558,7 +574,7 @@ class HandoffDialog(QDialog):
             self.review_notes.addWidget(banner(line, "banner-info"))
         for note in plan.workspace_notes:
             self.review_notes.addWidget(banner(note, "banner-info"))
-        if self.is_draft:
+        if self.is_antigravity_handoff:
             return
         self.review_notes.addWidget(banner(
             "This moves conversation history. Code, branches, dependencies and running processes "
@@ -600,7 +616,7 @@ class HandoffDialog(QDialog):
                              f"shortens {b.get('trimmed', 0):,} large blocks.")
             if plan.summary:
                 lines.append(f"Earlier history covers {plan.summary.get('turns', 0)} human turn(s).")
-            verb = "Includes" if self.is_draft else "Transfers"
+            verb = "Includes" if self.is_antigravity_handoff else "Transfers"
             lines.append(f"{verb} {plan.new_human} human turn(s) and {plan.new_assistant} assistant message(s).")
             if plan.summary_note:
                 lines.append(f'<span style="color:{c.muted};">{escape(plan.summary_note)}</span>')
@@ -610,7 +626,7 @@ class HandoffDialog(QDialog):
         plan = self.plan
         if plan is None:
             return
-        if self.is_draft:
+        if self.is_antigravity_handoff:
             self.confirm_text.setPlainText(plan.context_note)
             self._sync_buttons()
             return
@@ -651,7 +667,7 @@ class HandoffDialog(QDialog):
             return
         self.options = self._read_form()
         plan.options = self.options
-        if not self.is_draft:
+        if not self.is_antigravity_handoff:
             save_options(self.options)
         self._go(3)
         self.result_title.setText("Starting…")
@@ -680,21 +696,17 @@ class HandoffDialog(QDialog):
         self.close_button.setText("Close")
         titles = {"committed": "Transferred and checked", "cancelled": "Cancelled before writing",
                   "assisted_pending": "One manual step left", "failed": "The transfer did not complete",
-                  "draft_ready": "Draft saved locally"}
+                  "draft_ready": "Draft saved locally", "native_imported": "Imported into Antigravity"}
         self.result_title.setText(titles.get(report.status, report.status))
         self.result_text.setMarkdown(report.to_markdown())
         ok = report.status == "committed" and bool(report.dest_id)
         draft = report.status == "draft_ready"
-        to_antigravity = draft and self.target is Provider.ANTIGRAVITY
-        self.draft_next.setVisible(draft)
-        if draft:
-            steps = ("Click Copy draft and open Antigravity. In your project, press Ctrl+N for a new "
-                     "conversation, paste the draft, and send it to make the conversation appear."
-                     if to_antigravity else report.follow_up[0])
-            self.draft_next.setText(steps)
-        self.open_destination.setVisible(ok or to_antigravity)
-        self.open_destination.setText("Copy draft and open Antigravity" if to_antigravity
-                                      else f"Open in {self.target.label}")
+        native = report.status == "native_imported"
+        self.draft_next.setVisible(draft or native)
+        if draft or native:
+            self.draft_next.setText(report.follow_up[0])
+        self.open_destination.setVisible(ok or native)
+        self.open_destination.setText(f"Open {self.target.label}" if native else f"Open in {self.target.label}")
         self.copy_resume.setVisible(ok or draft)
         self.copy_resume.setText("Copy context draft" if draft else "Copy resume command")
         self.open_report.setVisible(bool(report.report_path))
@@ -706,16 +718,14 @@ class HandoffDialog(QDialog):
     def _open_destination(self) -> None:
         if self.report:
             try:
-                if self.report.status == "draft_ready" and self.target is Provider.ANTIGRAVITY:
-                    self._copy_resume()
+                if self.report.status == "native_imported":
                     open_desktop()
                     return
                 if not self.report.dest_id:
                     return
                 open_in_terminal(self.target, self.report.dest_id, self._dest_cwd())
             except (OSError, ValueError) as err:
-                prefix = ("Draft copied. " if self.report.status == "draft_ready" else "")
-                self.result_title.setText(prefix + str(err))
+                self.result_title.setText(str(err))
 
     def _copy_resume(self) -> None:
         if self.report and self.report.status == "draft_ready" and self.plan:

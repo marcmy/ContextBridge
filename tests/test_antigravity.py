@@ -3,6 +3,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from helpers import CLAUDE, CODEX, SandboxCase
 from contextbridge import converter
@@ -67,7 +68,8 @@ class TestAntigravity(SandboxCase):
         self.assertEqual(self.app.store.links(), [])
         self.assertEqual(self.transcript.read_bytes(), source_data)
 
-    def test_drafts_from_codex_and_claude(self):
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_native_imports_use_full_history_without_creating_sync_links(self, _available):
         thread = self.box.codex_rollout()
         answer = "長" * 8000
         self.box.codex_turn(thread, "Locate this renderer", answer, tool=True)
@@ -77,9 +79,21 @@ class TestAntigravity(SandboxCase):
                 plan = self.app.plan(self.get(provider, sid), ANTIGRAVITY,
                                      replace(self.options(), context_budget=5000))
                 self.assertTrue(plan.can_execute, plan.blocked)
-                self.assertLessEqual(plan.estimated_after, 5000)
+                self.assertEqual(plan.strategy, "native_antigravity")
+                self.assertIsNone(plan.options.context_budget)
                 self.assertIn(answer_part, plan.context_note)
-                self.assertEqual(self.app.execute(plan).status, "draft_ready")
+                self.assertIn(answer_part, plan.native_messages[-1][1])
+                dest = self.workspace / "native.db"
+                with patch("contextbridge.antigravity_import.import_conversation",
+                           return_value=(SESSION_ID, dest)) as create:
+                    report = self.app.execute(plan)
+                create.assert_called_once_with(self.app.engine.roots.antigravity_home,
+                                               plan.native_messages, plan.source.title, plan.source.cwd)
+                self.assertEqual(report.status, "native_imported")
+                self.assertEqual(report.dest_id, SESSION_ID)
+                self.assertFalse(report.delta_path)
+                self.assertEqual(report.new_checkpoint, {})
+                self.assertEqual(self.app.store.links(), [])
 
     def test_refuses_a_draft_from_a_stale_preview(self):
         plan = self.app.plan(self.get(ANTIGRAVITY, SESSION_ID), CODEX, self.options())
@@ -89,7 +103,8 @@ class TestAntigravity(SandboxCase):
             self.app.execute(plan)
         self.assertFalse(self.app.store.transfers())
 
-    def test_older_claude_imports_keep_visible_replies_and_drop_reasoning(self):
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_older_claude_imports_keep_visible_replies_and_drop_reasoning(self, _available):
         sid = self.box.claude_session(("Keep this request", "Keep this reply"))
         path = self.box.find_claude(sid)
         records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -108,5 +123,5 @@ class TestAntigravity(SandboxCase):
         self.assertEqual(plan.new_assistant, 1)
         self.assertIn("Keep this reply Additional visible reply", plan.context_note)
         self.assertNotIn("Private", plan.context_note)
-        result = self.app.execute(plan)
-        self.assertEqual(Path(result.delta_path).read_text(encoding="utf-8"), plan.context_note)
+        self.assertEqual(plan.native_messages, (("user", "Keep this request"),
+                                                ("assistant", "Keep this reply Additional visible reply")))

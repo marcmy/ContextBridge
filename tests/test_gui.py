@@ -150,7 +150,8 @@ class TestHandoffDialog(GuiCase):
         self.assertEqual(self.box.claude_humans(dialog.report.dest_id), ["Refactor the renderer"])
         self.assertEqual(self.get("codex", thread).state, SyncState.UNCHANGED)
 
-    def test_antigravity_draft_matches_the_preview_and_clipboard(self):
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_native_antigravity_import_matches_preview(self, _available):
         thread = self.box.codex_rollout()
         self.box.codex_turn(thread, "Inspect the renderer", "Found the render loop", tool=True)
         dialog = self.dialog(self.get(CODEX, thread), Provider.ANTIGRAVITY)
@@ -158,21 +159,20 @@ class TestHandoffDialog(GuiCase):
         self.assertEqual(dialog.pages.currentIndex(), 1)
         QTest.mouseClick(dialog.next_button, Qt.LeftButton)
         self.assertEqual(dialog.pages.currentIndex(), 2)
-        self.assertEqual(dialog.next_button.text(), "Save context draft")
-        preview = dialog.confirm_text.toPlainText()
-        self.assertIn("Inspect the renderer", preview)
-        QTest.mouseClick(dialog.next_button, Qt.LeftButton)
-        pump(lambda: dialog.report is not None)
-        self.assertEqual(dialog.report.status, "draft_ready")
+        self.assertEqual(dialog.next_button.text(), "Import conversation")
+        self.assertIn("Inspect the renderer", dialog.confirm_text.toPlainText())
+        with patch("contextbridge.antigravity_import.import_conversation",
+                   return_value=("native-id", self.box.root / "native.db")) as create:
+            QTest.mouseClick(dialog.next_button, Qt.LeftButton)
+            pump(lambda: dialog.report is not None)
+        self.assertEqual(create.call_args.args[1],
+                         (("user", "Inspect the renderer"), ("assistant", "Found the render loop")))
+        self.assertEqual(dialog.report.status, "native_imported")
         self.assertTrue(dialog.open_destination.isVisibleTo(dialog))
-        QTest.mouseClick(dialog.copy_resume, Qt.LeftButton)
-        self.assertEqual(self.qapp.clipboard().text(), preview)
-        self.qapp.clipboard().clear()
+        self.assertFalse(dialog.copy_resume.isVisibleTo(dialog))
         with patch("contextbridge.ui.handoff_dialog.open_desktop") as launch:
             QTest.mouseClick(dialog.open_destination, Qt.LeftButton)
         launch.assert_called_once_with()
-        self.assertEqual(self.qapp.clipboard().text(), preview)
-        self.assertIn("Ctrl+N", dialog.draft_next.text())
 
     def test_claude_to_codex_through_the_dialog(self):
         sid = self.box.claude_session(("Write the installer", "done"))

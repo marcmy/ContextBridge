@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from . import context_note, converter
+from . import antigravity_import, context_note, converter
 from . import desktop_register
 from .context_budget import bound_record, estimate_tokens
 from .history_summary import _fit_bytes, claude_summary, evidence_turns, offline_digest
@@ -127,6 +127,7 @@ class HandoffPlan:
     estimated_after: int | None = None
     summary_note: str = ""
     context_note: str = ""
+    native_messages: tuple[tuple[str, str], ...] = ()
     # State to re-check at execution.
     source_state: tuple[int, int] | None = None
     dest_state: tuple[int, int] | None = None
@@ -243,27 +244,43 @@ class HandoffEngine:
 
     def _plan_context_note(self, source: Session, target: Provider, options: HandoffOptions,
                            strategy: str | None) -> HandoffPlan:
-        if strategy not in (None, "context_note"):
-            raise HandoffError("Antigravity handoffs use the context_note transfer type.")
+        native = target is ANTIGRAVITY
+        key = "native_antigravity" if native else "context_note"
+        if strategy not in (None, key):
+            raise HandoffError(f"This Antigravity handoff uses the {key} transfer type.")
         options = replace(options, summary_mode="off", summary_authorized=False, register_desktop=False)
+        if native:
+            options = replace(options, context_budget=None)
         options.validate()
         if source.provider is CODEX:
             source = self.discovery.codex_source_for_preview(source)
-        assessment = Assessment(None, SyncState.NOT_TRANSFERRED, "Ready to prepare a context draft.")
-        option = StrategyOption("context_note", "Prepare context for a new conversation",
-                                "Review the visible messages, then paste the draft in the destination.",
-                                recommended=True)
+        detail = ("Import into a new Antigravity Desktop conversation."
+                  if native else "Ready to prepare a context draft.")
+        assessment = Assessment(None, SyncState.NOT_TRANSFERRED, detail)
+        option = (StrategyOption(key, "Create a native Antigravity conversation",
+                                 "Quit Antigravity Desktop before importing, then reopen it "
+                                 "to continue the conversation from the sidebar.", recommended=True)
+                  if native else StrategyOption(key, "Prepare context for a new conversation",
+                                                "Review the visible messages, then paste the draft "
+                                                "in the destination.", recommended=True))
         plan = HandoffPlan(source, target, assessment, [option], option.key, options)
         self._workspace_report(plan, {})
         self._safety_checks(plan, {})
+        if native and not plan.blocked:
+            plan.blocked = antigravity_import.unavailable(self.roots.antigravity_home)
         if plan.can_execute:
             try:
                 plan.source_state = scan.file_state(source.path)
-                draft = context_note.build(source, options.context_budget)
+                messages = context_note.visible_messages(source)
+                if native and not any(role == "user" for role, _ in messages):
+                    raise ValueError("The source needs at least one visible user message.")
+                draft = context_note.build(source, options.context_budget, messages=messages)
             except (OSError, ValueError, RuntimeError, EOFError) as err:
-                plan.blocked = f"Could not prepare the context draft: {err}"
+                plan.blocked = f"Could not prepare the conversation: {err}"
             else:
                 plan.context_note = draft.text
+                if native:
+                    plan.native_messages = messages
                 plan.budget = draft.budget
                 plan.new_human, plan.new_assistant = draft.human, draft.assistant
                 plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
@@ -766,6 +783,19 @@ class HandoffEngine:
 
     def _run_strategy(self, plan, sessions, say, cancel) -> _Outcome:
         strategy = plan.strategy
+        if strategy == "native_antigravity":
+            say("Creating and checking the local Antigravity conversation…")
+            self._check_cancel(cancel)
+            sid, path = antigravity_import.import_conversation(
+                self.roots.antigravity_home, plan.native_messages, plan.source.title, plan.source.cwd)
+            return _Outcome(
+                status="native_imported", dest_id=sid, dest_path=str(path),
+                title=plan.source.title, budget=plan.budget, new_human=plan.new_human,
+                new_assistant=plan.new_assistant,
+                validation=["Verified separate user and assistant steps before registration."],
+                follow_up=["Open Antigravity Desktop and select the imported session in the sidebar. "
+                           "Check its workspace before continuing."],
+            )
         if strategy == "context_note":
             say("Saving the reviewed context draft…")
             self._check_cancel(cancel)
@@ -1135,7 +1165,7 @@ class HandoffEngine:
         report.status = outcome.status
         report.dest_id = outcome.dest_id
         report.dest_path = outcome.dest_path
-        if outcome.status != "draft_ready":
+        if outcome.status not in ("draft_ready", "native_imported"):
             report.new_checkpoint = {"source": _pos(outcome.src_pos), "destination": _pos(outcome.dst_pos)}
         report.relation = outcome.relation
         report.new_human = outcome.new_human
@@ -1148,7 +1178,7 @@ class HandoffEngine:
         report.delta_path = outcome.delta_path
         report.validation = outcome.validation
         report.follow_up = outcome.follow_up
-        if outcome.status != "draft_ready":
+        if outcome.status not in ("draft_ready", "native_imported"):
             report.follow_up = report.follow_up + [
                 "A completed transfer moves conversation history only. It does not prove the task "
                 "itself is finished or correctly resumed, and the destination must still have the "
