@@ -12,11 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import converter
+from . import antigravity, converter
 
 from . import scan
 from .codex_bridge import CodexBridge, CodexUnavailable
-from .discovery import Discovery
+from .discovery import Discovery, project_root
 from .handoff import HandoffEngine, HandoffError, HandoffOptions, HandoffPlan
 from .lineage import Lineage
 from .maintenance import ImportRecord, Maintenance, RemovalResult
@@ -87,8 +87,14 @@ class ContextBridge:
             codex = [s for s in codex_all if not s.internal]
             say("Reading Claude transcripts")
             claude = self.discovery.claude_sessions(progress=say)
-            self.discovery.mark_recent(codex + claude)
-            everything = codex_all + claude
+            say("Reading Antigravity conversations")
+            gravity_all = antigravity.discover(self.roots.antigravity_home)
+            projects: dict[str, str] = {}
+            for s in gravity_all:
+                s.project = project_root(s.cwd, projects)
+                s.state_detail = "Prepare a context draft for Codex or Claude."
+            self.discovery.mark_recent(codex + claude + gravity_all)
+            everything = codex_all + claude + gravity_all
             by_key = {s.key: s for s in everything}
             say("Scanning Codex history")
             for i, s in enumerate(codex):
@@ -121,8 +127,7 @@ class ContextBridge:
                 if s.lineage_error:
                     s.warnings.append(f"History can't be reconstructed: {s.lineage_error}")
             problems = self._interrupted_notes()
-            shown = (sessions + [s for s in codex_all if s.internal] if include_internal
-                     else [s for s in sessions if not s.internal])
+            shown = [s for s in everything if include_internal or not s.internal]
             snapshot = Snapshot(sessions=sorted(shown, key=lambda s: s.updated_ms, reverse=True),
                                 by_key=by_key, links=self.store.links(), duplicates=duplicates,
                                 transfers=self.store.transfers(), archived=self.store.archives(),
@@ -319,6 +324,8 @@ class ContextBridge:
         """Protect active and continued sessions, in code rather than just in the UI."""
         if s.archived:
             return False, "It is already archived."
+        if s.provider is Provider.ANTIGRAVITY:
+            return False, "Manage this conversation in Antigravity Desktop."
         if s.provider is Provider.CODEX:
             if s.imported and (s.native_after_import or 0) > 0:
                 return False, f"It has {s.native_after_import} turn(s) of native Codex work."
@@ -388,7 +395,10 @@ def resume_command(provider: Provider | str, session_id: str) -> list[str]:
     they are checked before they get near a command line."""
     if not _SAFE_ID.match(session_id or ""):
         raise ValueError(f"Unexpected session id: {session_id!r}")
-    if Provider(provider) is Provider.CLAUDE:
+    provider = Provider(provider)
+    if provider is Provider.ANTIGRAVITY:
+        raise ValueError("Open the conversation from Antigravity Desktop's conversation picker.")
+    if provider is Provider.CLAUDE:
         return ["claude", "--resume", session_id]
     return ["codex", "resume", session_id]
 

@@ -13,6 +13,7 @@ if __package__ in (None, ""):      # run as a plain script path
 import contextbridge  # noqa: E402,F401
 
 from contextbridge.handoff import HandoffError, HandoffOptions  # noqa: E402
+from contextbridge.context_note import DEFAULT_BUDGET  # noqa: E402
 from contextbridge.models import Provider, Session  # noqa: E402
 from contextbridge.paths import Roots  # noqa: E402
 from contextbridge.service import ContextBridge, setup_logging  # noqa: E402
@@ -22,6 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="contextbridge", description=contextbridge.TAGLINE)
     ap.add_argument("--codex-home", help="use this directory instead of ~/.codex")
     ap.add_argument("--claude-home", help="use this directory instead of ~/.claude")
+    ap.add_argument("--antigravity-home", help="use this directory instead of ~/.gemini/antigravity")
     ap.add_argument("--app-home", help="use this directory instead of ~/.contextbridge")
     sub = ap.add_subparsers(dest="cmd")
 
@@ -41,10 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
                        ("send", "carry out a handoff")):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("session", help="session ID or prefix")
-        cmd.add_argument("--to", choices=["codex", "claude"], help="default: the other agent")
+        cmd.add_argument("--to", choices=[p.value for p in Provider],
+                         help="choose a destination; required for Antigravity sources")
         cmd.add_argument("--strategy", help="a transfer type listed by `plan`")
-        cmd.add_argument("--budget", type=int, default=400_000,
-                         help="context budget in estimated tokens (default 400000); 0 for none")
+        cmd.add_argument("--budget", type=int,
+                         help="estimated tokens (400000 for native imports, 24000 for drafts); 0 for none")
         cmd.add_argument("--summary", choices=["off", "index", "claude"], default="index")
         cmd.add_argument("--summary-tokens", type=int, default=8000)
         cmd.add_argument("--summary-model", default="sonnet")
@@ -61,9 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _roots(args) -> Roots:
     base = Roots.default()
+    isolated = args.codex_home or args.claude_home or args.app_home
     return Roots(Path(args.codex_home) if args.codex_home else base.codex_home,
                  Path(args.claude_home) if args.claude_home else base.claude_home,
-                 Path(args.app_home) if args.app_home else base.app_home)
+                 Path(args.app_home) if args.app_home else base.app_home,
+                 antigravity_home=(Path(args.antigravity_home) if args.antigravity_home
+                                   else None if isolated else base.antigravity_home))
 
 
 def _find(bridge: ContextBridge, prefix: str) -> Session:
@@ -76,8 +82,9 @@ def _find(bridge: ContextBridge, prefix: str) -> Session:
     return hits[0]
 
 
-def _options(args) -> HandoffOptions:
-    return HandoffOptions(mode=args.mode, context_budget=args.budget or None,
+def _options(args, *, context_note: bool) -> HandoffOptions:
+    default = DEFAULT_BUDGET if context_note else HandoffOptions().context_budget
+    return HandoffOptions(mode=args.mode, context_budget=default if args.budget is None else args.budget or None,
                           summary_mode=args.summary, summary_tokens=args.summary_tokens,
                           summary_model=args.summary_model,
                           summary_authorized=getattr(args, "authorize_ai_summary", False))
@@ -113,7 +120,7 @@ def run_cli(args) -> int:
                               for s in rows], indent=2, ensure_ascii=False))
             return 0
         for s in rows:
-            print(f"{s.provider.label:<7}{s.short_id:<15}{s.state.label:<24}{s.title[:60]}")
+            print(f"{s.provider.label:<13}{s.short_id:<15}{s.state.label:<24}{s.title[:60]}")
     elif args.cmd == "show":
         s = _find(bridge, args.session)
         print(f"{s.title}\n{s.provider.label} {s.session_id}\nProject: {s.project}\n"
@@ -124,9 +131,12 @@ def run_cli(args) -> int:
                   f"{link.dst_id[:13]}  {link.relation} {link.transferred_at[:16]}")
     elif args.cmd in ("plan", "send"):
         s = _find(bridge, args.session)
+        if s.provider is Provider.ANTIGRAVITY and not args.to:
+            sys.exit("Choose --to codex or --to claude for an Antigravity conversation.")
         target = Provider(args.to) if args.to else s.provider.other
+        context_note = Provider.ANTIGRAVITY in (s.provider, target)
         try:
-            plan = bridge.plan(s, target, _options(args), args.strategy)
+            plan = bridge.plan(s, target, _options(args, context_note=context_note), args.strategy)
             _print_plan(plan)
             if args.cmd == "plan":
                 return 0
@@ -137,6 +147,8 @@ def run_cli(args) -> int:
         except HandoffError as err:
             sys.exit(str(err))
         print(f"\n{report.status}: {report.dest_id or '(no session created)'}\nReport: {report.report_path}")
+        if report.status == "draft_ready":
+            print(f"Context draft: {report.delta_path}\n{report.follow_up[0]}")
     elif args.cmd == "transfers":
         for t in snapshot.transfers:
             print(f"{t['started_at'][:16]}  {t['status']:<12}{t['strategy']:<15}{t['src_id'][:13]} -> {t['dst_id'] or ''}")

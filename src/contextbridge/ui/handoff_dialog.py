@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDou
                                QPushButton, QRadioButton,
                                QSpinBox, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
+from ..antigravity import open_desktop
+from ..context_note import DEFAULT_BUDGET
 from ..handoff import HandoffError, HandoffOptions, HandoffPlan
 from ..models import Provider, Session
 from ..reports import HandoffReport
@@ -83,9 +85,11 @@ class HandoffDialog(QDialog):
         self.bridge = bridge
         self.session = session
         self.target = target
+        self.is_draft = Provider.ANTIGRAVITY in (session.provider, target)
         self.plan: HandoffPlan | None = None
         self.report: HandoffReport | None = None
-        self.options = saved_options()
+        self.options = (HandoffOptions(context_budget=DEFAULT_BUDGET, summary_mode="off")
+                        if self.is_draft else saved_options())
         self.strategy: str | None = None
         self.cancel_event = threading.Event()
         self._generation = 0
@@ -178,6 +182,21 @@ class HandoffDialog(QDialog):
         self.numbers_text.setWordWrap(True)
         numbers_box.addWidget(self.numbers_text)
         box.addWidget(self.numbers)
+
+        if self.is_draft:
+            form = QFormLayout()
+            self.draft_budget = QSpinBox()
+            self.draft_budget.setRange(5000, 400_000)
+            self.draft_budget.setSingleStep(1000)
+            self.draft_budget.setSuffix(" estimated tokens")
+            self.draft_budget.setValue(DEFAULT_BUDGET)
+            self.draft_budget.valueChanged.connect(self._form_changed)
+            form.addRow("Context budget", self.draft_budget)
+            box.addLayout(form)
+            box.addWidget(label("The draft includes visible messages and keeps the most recent text "
+                                "when the budget is too small for the whole conversation.", wrap=True))
+            box.addStretch(1)
+            return scroll(body)
 
         form = QFormLayout()
         form.setHorizontalSpacing(14)
@@ -350,7 +369,7 @@ class HandoffDialog(QDialog):
         self.close_button.setText("Cancel")
         ready = plan is not None and plan.can_execute and not planning
         if index == 2:
-            self.next_button.setText("Start transfer")
+            self.next_button.setText("Save context draft" if self.is_draft else "Start transfer")
             needs_ai = self._ai_applies() and self.options.summary_mode == "claude"
             ready = ready and (not needs_ai or self.options.summary_authorized)
         else:
@@ -382,6 +401,8 @@ class HandoffDialog(QDialog):
 
     # -- options -----------------------------------------------------------------------
     def _load_options_into_form(self) -> None:
+        if self.is_draft:
+            return
         o = self.options
         widgets = (self.budget, self.budget_custom, self.max_tool, self.mode, self.keep_dev,
                    self.title_prefix, self.group_scratch, self.include_banner, self.summary_file,
@@ -427,6 +448,8 @@ class HandoffDialog(QDialog):
             self._form_changed()
 
     def _read_form(self) -> HandoffOptions:
+        if self.is_draft:
+            return replace(self.options, context_budget=self.draft_budget.value())
         selected = self.budget.currentData()
         budget = self.budget_custom.value() if selected == -1 else selected
         return replace(
@@ -441,11 +464,12 @@ class HandoffDialog(QDialog):
             register_desktop=self.desktop.isChecked())
 
     def _form_changed(self, *_args) -> None:
-        self.budget_custom.setVisible(self.budget.currentData() == -1)
-        self.ai_frame.setVisible(self.summary_mode.currentData() == "claude")
-        self._sync_summary_file()
-        if self.summary_mode.currentData() != "claude":
-            self.ai_authorized.setChecked(False)
+        if not self.is_draft:
+            self.budget_custom.setVisible(self.budget.currentData() == -1)
+            self.ai_frame.setVisible(self.summary_mode.currentData() == "claude")
+            self._sync_summary_file()
+            if self.summary_mode.currentData() != "claude":
+                self.ai_authorized.setChecked(False)
         self.options = self._read_form()
         self.numbers_text.setText(f'<span style="color:{colors().muted};">Recalculating…</span>')
         self._busy = True
@@ -530,6 +554,8 @@ class HandoffDialog(QDialog):
             self.review_notes.addWidget(banner(line, "banner-info"))
         for note in plan.workspace_notes:
             self.review_notes.addWidget(banner(note, "banner-info"))
+        if self.is_draft:
+            return
         self.review_notes.addWidget(banner(
             "This moves conversation history. Code, branches, dependencies and running processes "
             "stay where they are, and the destination agent should verify them.", "banner-info"))
@@ -570,7 +596,8 @@ class HandoffDialog(QDialog):
                              f"shortens {b.get('trimmed', 0):,} large blocks.")
             if plan.summary:
                 lines.append(f"Earlier history covers {plan.summary.get('turns', 0)} human turn(s).")
-            lines.append(f"Transfers {plan.new_human} human turn(s) and {plan.new_assistant} assistant message(s).")
+            verb = "Includes" if self.is_draft else "Transfers"
+            lines.append(f"{verb} {plan.new_human} human turn(s) and {plan.new_assistant} assistant message(s).")
             if plan.summary_note:
                 lines.append(f'<span style="color:{c.muted};">{escape(plan.summary_note)}</span>')
         self.numbers_text.setText("<br>".join(lines))
@@ -578,6 +605,10 @@ class HandoffDialog(QDialog):
     def _fill_confirm(self) -> None:
         plan = self.plan
         if plan is None:
+            return
+        if self.is_draft:
+            self.confirm_text.setPlainText(plan.context_note)
+            self._sync_buttons()
             return
         c = colors()
         option = plan.option(plan.strategy)
@@ -616,7 +647,8 @@ class HandoffDialog(QDialog):
             return
         self.options = self._read_form()
         plan.options = self.options
-        save_options(self.options)
+        if not self.is_draft:
+            save_options(self.options)
         self._go(3)
         self.result_title.setText("Starting…")
         self.close_button.setText("Cancel")
@@ -643,13 +675,16 @@ class HandoffDialog(QDialog):
         self.progress.setVisible(False)
         self.close_button.setText("Close")
         titles = {"committed": "Transferred and checked", "cancelled": "Cancelled before writing",
-                  "assisted_pending": "One manual step left", "failed": "The transfer did not complete"}
+                  "assisted_pending": "One manual step left", "failed": "The transfer did not complete",
+                  "draft_ready": "Context draft ready"}
         self.result_title.setText(titles.get(report.status, report.status))
         self.result_text.setMarkdown(report.to_markdown())
         ok = report.status == "committed" and bool(report.dest_id)
-        self.open_destination.setVisible(ok)
+        draft = report.status == "draft_ready"
+        self.open_destination.setVisible(ok or (draft and self.target is Provider.ANTIGRAVITY))
         self.open_destination.setText(f"Open in {self.target.label}")
-        self.copy_resume.setVisible(ok)
+        self.copy_resume.setVisible(ok or draft)
+        self.copy_resume.setText("Copy context draft" if draft else "Copy resume command")
         self.open_report.setVisible(bool(report.report_path))
         self.transfer_finished.emit(report)
 
@@ -657,14 +692,22 @@ class HandoffDialog(QDialog):
         return self.session.cwd
 
     def _open_destination(self) -> None:
-        if self.report and self.report.dest_id:
+        if self.report:
             try:
+                if self.report.status == "draft_ready" and self.target is Provider.ANTIGRAVITY:
+                    open_desktop()
+                    return
+                if not self.report.dest_id:
+                    return
                 open_in_terminal(self.target, self.report.dest_id, self._dest_cwd())
             except (OSError, ValueError) as err:
-                self.result_title.setText(f"Could not open a terminal: {err}")
+                self.result_title.setText(str(err))
 
     def _copy_resume(self) -> None:
-        if self.report and self.report.dest_id:
+        if self.report and self.report.status == "draft_ready" and self.plan:
+            QGuiApplication.clipboard().setText(self.plan.context_note)
+            self.result_title.setText("Context draft copied")
+        elif self.report and self.report.dest_id:
             QGuiApplication.clipboard().setText(resume_text(self.target, self.report.dest_id, self._dest_cwd()))
 
     def _open_report(self) -> None:

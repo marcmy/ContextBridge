@@ -9,13 +9,16 @@ from pathlib import Path
 class Provider(str, Enum):
     CODEX = "codex"
     CLAUDE = "claude"
+    ANTIGRAVITY = "antigravity"
 
     @property
     def label(self) -> str:
-        return {"codex": "Codex", "claude": "Claude"}[self.value]
+        return {"codex": "Codex", "claude": "Claude", "antigravity": "Antigravity"}[self.value]
 
     @property
     def other(self) -> "Provider":
+        if self is Provider.ANTIGRAVITY:
+            raise ValueError("Choose Codex or Claude as the destination.")
         return Provider.CLAUDE if self is Provider.CODEX else Provider.CODEX
 
 

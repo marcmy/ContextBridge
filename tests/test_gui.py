@@ -19,7 +19,7 @@ except ImportError:
 from unittest.mock import patch  # noqa: E402
 
 from helpers import CLAUDE, CODEX, SandboxCase  # noqa: E402
-from contextbridge.models import SyncState  # noqa: E402
+from contextbridge.models import Provider, SyncState  # noqa: E402
 from contextbridge.ui.handoff_dialog import HandoffDialog  # noqa: E402
 from contextbridge.ui.main_window import MainWindow  # noqa: E402
 from contextbridge.ui.session_list import SESSION_ROLE  # noqa: E402
@@ -149,6 +149,24 @@ class TestHandoffDialog(GuiCase):
         self.assertTrue(Path(dialog.report.report_path).is_file())
         self.assertEqual(self.box.claude_humans(dialog.report.dest_id), ["Refactor the renderer"])
         self.assertEqual(self.get("codex", thread).state, SyncState.UNCHANGED)
+
+    def test_antigravity_draft_matches_the_preview_and_clipboard(self):
+        thread = self.box.codex_rollout()
+        self.box.codex_turn(thread, "Inspect the renderer", "Found the render loop", tool=True)
+        dialog = self.dialog(self.get(CODEX, thread), Provider.ANTIGRAVITY)
+        QTest.mouseClick(dialog.next_button, Qt.LeftButton)
+        self.assertEqual(dialog.pages.currentIndex(), 1)
+        QTest.mouseClick(dialog.next_button, Qt.LeftButton)
+        self.assertEqual(dialog.pages.currentIndex(), 2)
+        self.assertEqual(dialog.next_button.text(), "Save context draft")
+        preview = dialog.confirm_text.toPlainText()
+        self.assertIn("Inspect the renderer", preview)
+        QTest.mouseClick(dialog.next_button, Qt.LeftButton)
+        pump(lambda: dialog.report is not None)
+        self.assertEqual(dialog.report.status, "draft_ready")
+        self.assertTrue(dialog.open_destination.isVisibleTo(dialog))
+        QTest.mouseClick(dialog.copy_resume, Qt.LeftButton)
+        self.assertEqual(self.qapp.clipboard().text(), preview)
 
     def test_claude_to_codex_through_the_dialog(self):
         sid = self.box.claude_session(("Write the installer", "done"))

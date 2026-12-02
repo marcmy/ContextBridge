@@ -51,7 +51,8 @@ def colors() -> Colors:
 
 
 def provider_color(provider: str) -> str:
-    return colors().codex if provider == "codex" else colors().claude
+    c = colors()
+    return {"codex": c.codex, "claude": c.claude, "antigravity": c.accent}[provider]
 
 
 def severity_color(severity: str) -> str:

@@ -17,7 +17,7 @@ from .workers import run_task
 
 STATUS_TEXT = {"committed": "Completed", "failed": "Failed", "cancelled": "Cancelled",
                "writing": "In progress", "interrupted": "Interrupted",
-               "assisted_pending": "Waiting on Codex"}
+               "assisted_pending": "Waiting on Codex", "draft_ready": "Context draft ready"}
 STRATEGY_TEXT = {"new_session": "New session", "append": "Append new turns", "merge": "Merge diverged turns", "replace": "Rebuild in place",
                  "continuation": "Separate continuation", "native_import": "Codex importer",
                  "native_refresh": "Codex importer update", "delta_import": "Handoff (new work only)",
