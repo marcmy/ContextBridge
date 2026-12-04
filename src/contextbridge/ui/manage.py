@@ -17,12 +17,13 @@ from .workers import run_task
 
 STATUS_TEXT = {"committed": "Completed", "failed": "Failed", "cancelled": "Cancelled",
                "writing": "In progress", "interrupted": "Interrupted",
-               "assisted_pending": "Waiting on Codex", "draft_ready": "Saved locally"}
+               "assisted_pending": "Waiting on Codex", "draft_ready": "Saved locally",
+               "native_imported": "Imported"}
 STRATEGY_TEXT = {"new_session": "New session", "append": "Append new turns", "merge": "Merge diverged turns", "replace": "Rebuild in place",
                  "continuation": "Separate continuation", "native_import": "Codex importer",
                  "native_refresh": "Codex importer update", "delta_import": "Handoff (new work only)",
                  "delta_full": "Whole session", "delta_refresh": "Handoff update",
-                 "context_note": "Context draft"}
+                 "context_note": "Context draft", "native_antigravity": "Antigravity import"}
 KIND_TEXT = {"circular_copy": "Circular re-import", "repeat_import": "Imported twice",
              "content_overlap": "Same opening turns", "internal_import": "Import of an internal agent"}
 
@@ -233,7 +234,11 @@ class ManagePage(QWidget):
         return None
 
     def _transfer_selected(self) -> None:
-        source = self._draft_source(self._selected_transfer())
+        transfer = self._selected_transfer()
+        source = self._draft_source(transfer)
+        self.review_draft_button.setText("Review native import" if
+                                        transfer.get("dst_provider") == Provider.ANTIGRAVITY.value
+                                        else "Review fresh draft")
         self.review_draft_button.setEnabled(source is not None and source.path is not None)
 
     def _review_draft(self) -> None:

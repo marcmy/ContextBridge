@@ -1,11 +1,14 @@
 """Antigravity Desktop discovery and handoffs with isolated provider data."""
 import json
 import sqlite3
+import sys
+import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from helpers import CLAUDE, CODEX, SandboxCase
-from contextbridge import converter
+from contextbridge import antigravity, antigravity_history, converter, text_cleanup
 from contextbridge.handoff import HandoffError
 from contextbridge.models import Provider
 
@@ -67,7 +70,13 @@ class TestAntigravity(SandboxCase):
         self.assertEqual(self.app.store.links(), [])
         self.assertEqual(self.transcript.read_bytes(), source_data)
 
-    def test_drafts_from_codex_and_claude(self):
+    @unittest.skipUnless(sys.platform == "win32", "Antigravity Windows project URI")
+    def test_decodes_antigravity_encoded_drive_root(self):
+        uri = "file:///c%3A/Users/someone/Video%20Renderer"
+        self.assertEqual(Path(antigravity._workspace(uri)), Path(r"C:\Users\someone\Video Renderer"))
+
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_native_imports_use_full_history_without_creating_sync_links(self, _available):
         thread = self.box.codex_rollout()
         answer = "長" * 8000
         self.box.codex_turn(thread, "Locate this renderer", answer, tool=True)
@@ -77,9 +86,25 @@ class TestAntigravity(SandboxCase):
                 plan = self.app.plan(self.get(provider, sid), ANTIGRAVITY,
                                      replace(self.options(), context_budget=5000))
                 self.assertTrue(plan.can_execute, plan.blocked)
-                self.assertLessEqual(plan.estimated_after, 5000)
+                self.assertEqual(plan.strategy, "native_antigravity")
+                self.assertIsNone(plan.options.context_budget)
                 self.assertIn(answer_part, plan.context_note)
-                self.assertEqual(self.app.execute(plan).status, "draft_ready")
+                if provider is CODEX:
+                    self.assertEqual(plan.stats, {"tool_call": 1, "tool_result": 1})
+                self.assertIn(answer_part, plan.native_history[-1].text)
+                dest = self.workspace / "native.db"
+                with patch("contextbridge.antigravity_import.import_conversation",
+                           return_value=(SESSION_ID, dest)) as create:
+                    report = self.app.execute(plan)
+                create.assert_called_once_with(self.app.engine.roots.antigravity_home,
+                                               plan.native_history, plan.dest_title, plan.source.cwd,
+                                               git_root=plan.workspace.root, branch=plan.workspace.branch,
+                                               source_project=plan.source.project)
+                self.assertEqual(report.status, "native_imported")
+                self.assertEqual(report.dest_id, SESSION_ID)
+                self.assertFalse(report.delta_path)
+                self.assertEqual(report.new_checkpoint, {})
+                self.assertEqual(self.app.store.links(), [])
 
     def test_refuses_a_draft_from_a_stale_preview(self):
         plan = self.app.plan(self.get(ANTIGRAVITY, SESSION_ID), CODEX, self.options())
@@ -89,7 +114,32 @@ class TestAntigravity(SandboxCase):
             self.app.execute(plan)
         self.assertFalse(self.app.store.transfers())
 
-    def test_older_claude_imports_keep_visible_replies_and_drop_reasoning(self):
+    def test_normalizes_transported_prose_but_preserves_literal_code(self):
+        raw = (r'<pasted_content id="2fdb">Fix \*\*this\*\* and \~~that\~~.&#x20;'
+               r'</pasted_content id="2fdb">' "\n"
+               r'Keep `C:\x\_\_y &#x20;` and \`&#x20;\`.' "\n"
+               "```text\n" r'<pasted_content id="2fdb"> \*\* &#x20;' "\n```")
+        normalized = text_cleanup.clean_user_text(raw)
+        self.assertIn("Fix **this**", normalized)
+        self.assertNotIn("</pasted_content", normalized)
+        self.assertIn(r"Keep `C:\x\_\_y &#x20;` and `&#x20;`.", normalized)
+        self.assertIn("\n```text\n" + r'<pasted_content id="2fdb"> \*\* &#x20;', normalized)
+
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_import_skips_machine_heading_and_uses_clean_title(self, _available):
+        boilerplate = r"# AGENTS.md instructions for C:\Users\someone\src\VideoRenderer"
+        sid = self.box.claude_session((boilerplate, ""), (
+            r'<pasted_content id="2fdb">Review the \*\*renderer\*\*&#x20;</pasted_content>', "Reviewed"))
+        source = self.get(CLAUDE, sid)
+        source = replace(source, title=boilerplate)
+        plan = self.app.plan(source, ANTIGRAVITY, self.options())
+        self.assertTrue(plan.can_execute, plan.blocked)
+        self.assertEqual(plan.dest_title, "Review the renderer")
+        self.assertEqual(plan.new_human, 1)
+        self.assertNotIn("AGENTS.md", plan.context_note)
+
+    @patch("contextbridge.antigravity_import.unavailable", return_value="")
+    def test_older_claude_imports_keep_visible_replies_and_drop_reasoning(self, _available):
         sid = self.box.claude_session(("Keep this request", "Keep this reply"))
         path = self.box.find_claude(sid)
         records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -108,5 +158,6 @@ class TestAntigravity(SandboxCase):
         self.assertEqual(plan.new_assistant, 1)
         self.assertIn("Keep this reply Additional visible reply", plan.context_note)
         self.assertNotIn("Private", plan.context_note)
-        result = self.app.execute(plan)
-        self.assertEqual(Path(result.delta_path).read_text(encoding="utf-8"), plan.context_note)
+        self.assertEqual([(step.kind, step.text) for step in plan.native_history],
+                         [("user", "Keep this request"),
+                          ("assistant", "Keep this reply Additional visible reply")])

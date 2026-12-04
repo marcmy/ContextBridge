@@ -5,7 +5,8 @@
 Switch between OpenAI Codex and Claude Code without losing development context, duplicating
 conversations or explaining a project again. ContextBridge is a Windows-first desktop app
 (Python and PySide6) that finds your conversations, tracks how they relate, and moves work
-between the two agents. It also supports context drafts to and from Google Antigravity Desktop.
+between the two agents. It also imports their conversations into Google Antigravity Desktop
+and prepares context drafts from Antigravity conversations.
 
 ![The session browser](docs/screenshots/sessions.png)
 
@@ -46,12 +47,28 @@ HEAD and uncommitted changes. ContextBridge never resets, cleans or stashes anyt
 
 ## Google Antigravity Desktop
 
-Choose **Prepare for Antigravity** on a Codex or Claude conversation. To go the other way, filter
-**Sessions** by **Antigravity**, select a conversation with a local text transcript, and choose
-Codex or Claude. Review the draft and save it. **Copy draft and open Antigravity** copies the draft
-and launches the desktop app. Select the matching project, press **Ctrl+N**, paste the draft, and
-submit it to create the conversation. To revisit a saved handoff, select it under
-**Imports and cleanup → Transfers** and click **Review fresh draft**.
+Choose **Send to Antigravity** on a Codex or Claude conversation. Quit Antigravity Desktop,
+review the messages and tool activity, and click **Start transfer**. Reopen Antigravity and select the new
+conversation in the sidebar. ContextBridge reuses a matching local project by folder, creates
+one for a source project when needed, or lists the import under **Conversations**. It preserves
+the conversation title and cleans chat paste wrappers and formatting escapes from user messages.
+
+Native import is verified on Windows with Antigravity Desktop **2.37.0** and Python SDK
+**0.1.24**. Install the SDK in a separate Python 3.12 environment:
+
+```powershell
+uv venv --python 3.12 "$env:LOCALAPPDATA\AntigravitySDK\.venv"
+uv pip install --python "$env:LOCALAPPDATA\AntigravitySDK\.venv\Scripts\python.exe" "google-antigravity==0.1.24"
+```
+
+A native import writes visible user messages, assistant progress and replies, and paired tool
+calls and results locally. Desktop groups historical tool cards under **Worked for…**. Model
+reasoning and attachments are omitted. To turn an old saved Antigravity
+draft into a native conversation, select it under **Imports and cleanup → Transfers**
+and click **Review native import**.
+
+For the reverse direction, filter **Sessions** by **Antigravity**, select a conversation with
+a local text transcript, and choose **Prepare for Codex** or **Prepare for Claude**.
 
 The draft contains visible user and assistant text. It leaves out tool traffic, attachments,
 and model reasoning, and keeps the most recent text within the selected budget. The default is
@@ -59,8 +76,8 @@ and model reasoning, and keeps the most recent text within the selected budget. 
 draft yourself starts a new conversation with that context.
 
 Antigravity Desktop history is discovered under `~/.gemini/antigravity`. You can test a copy
-with `--antigravity-home <path>` before the subcommand. Antigravity draft handoffs do not
-establish native import or sync checkpoints.
+with `--antigravity-home <path>` before the subcommand. Each native import creates a fresh
+conversation. Antigravity handoffs do not establish sync checkpoints.
 
 ![Reviewing a diverged conversation](docs/screenshots/review-diverged.png)
 
@@ -92,7 +109,7 @@ contextbridge sessions --project MyRepo
 contextbridge show 01a1ab29
 contextbridge plan 01a1ab29 --to claude      # preview: no writes, no billable calls
 contextbridge send 01a1ab29 --to claude --yes
-contextbridge send 01a1ab29 --to antigravity --yes  # writes the draft and prints its path
+contextbridge send 01a1ab29 --to antigravity --yes  # creates a native conversation
 contextbridge transfers
 contextbridge duplicates
 ```

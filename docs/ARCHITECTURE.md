@@ -63,24 +63,50 @@ codex-cli 0.168 in an isolated `CODEX_HOME`, and `tests/test_real_codex.py` pins
 - Importing unchanged content does nothing and reports nothing.
 - After the source grows, importing again appends the new turns to the same thread.
 - Once the thread has native turns, importing again does nothing, and the rollout is unchanged.
-- The first human message names the thread. The `title` field has no effect.
+- The first human message names the thread. The `title` field has no effect. Re-checked on
+  0.168.0-alpha.6, which has `thread/name/set`: a name set that way is what Codex shows, and it
+  survives later imports that append to the thread.
+- The thread's cwd is the one given in `details.sessions`. Its `projectId` stays null, as it is
+  for every thread in a real Codex Desktop profile. Desktop groups threads under a project whose
+  root is that cwd; an explicit assignment in its own UI state only overrides that.
 - Tool calls become plain text in the thread, so structured tool history doesn't survive.
+
+### What Codex receives
+
+Codex reads a cleaned copy of the Claude session, never the transcript itself, so the copy
+can be cleaned the same way as for Antigravity (`text_cleanup.py`):
+
+- Background in human turns, such as `# AGENTS.md instructions for C:\...` blocks and system
+  reminders, is left out. A turn that was only background is dropped.
+- Paste wrappers (`<pasted_content id="...">`) are removed and their contents kept, whitespace
+  entities such as `&#x20;` are decoded, and escaped Markdown (`\*\*bold\*\*`) is restored.
+  Code spans, fenced or indented code, and paths keep their literal text.
+- Private model reasoning (thinking blocks, legacy Codex reasoning text) is left out.
+
+After the import, ContextBridge names the thread with `thread/name/set`: the session's own
+title unless it is generated boilerplate, otherwise the first cleaned prompt. A repeat transfer
+renames the thread only while it still has the name ContextBridge gave it, so a rename in Codex
+is kept. The cwd is passed through unchanged, so a VideoRenderer session lands under the
+VideoRenderer project and a standalone conversation stays outside any project.
 
 That shapes the strategy:
 
 | Situation | What happens |
 |---|---|
-| Native Claude session, never sent | Codex's importer on that session |
-| It grew, and the thread has no native work | The importer again, which appends |
+| Native Claude session, never sent | Codex's importer on a cleaned copy of that session |
+| It grew, and the thread has no native work | The importer again on the same copy, grown, which appends |
+| It grew, and Codex imported the original transcript (before cleaned copies) | The importer again on the original, because Codex keys that thread on its path |
 | A Claude session that came from Codex, or the thread has native turns | A **handoff file** |
-| Codex not available | The file is left ready, with manual steps; the next refresh links it once Codex records the import |
+| Codex not available | The file is left ready, with manual steps; the next refresh links it once Codex records the import. A first import points at the original session, which is where Codex's own import dialog lists it |
 
 A handoff file is a small transcript holding a note and only the Claude turns since the
 checkpoint. The note names the related sessions, reports the workspace, states that the history
 is not a set of instructions, and carries earlier history as a secondary record: the offline
 evidence index by default, or an AI summary if you authorize one. It waits in
 `~/.claude/projects/contextbridge-handoffs/` during the import, because Codex only accepts paths
-there, and then moves to `~/.contextbridge/deltas/`.
+there, and then moves to `~/.contextbridge/deltas/`. The cleaned copy of a first import is kept the same way, and a
+repeat transfer grows it back in place: Codex identifies an imported session by its path, so
+the copy keeps one name for the life of the thread.
 
 ### Why a thread with native turns gets a new thread
 

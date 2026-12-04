@@ -53,6 +53,10 @@ class TestSplit(unittest.TestCase):
         _, human = converter.split_user_message(raw)
         self.assertEqual(human, "write a plan for the folder layout")
 
+    def test_path_qualified_agents_heading_on_its_own_is_background(self):
+        raw = r"# AGENTS.md instructions for C:\Users\someone\src\VideoRenderer"
+        self.assertEqual(converter.split_user_message(raw), (raw, ""))
+
 
 class TestTitle(unittest.TestCase):
     def test_skips_preamble(self):

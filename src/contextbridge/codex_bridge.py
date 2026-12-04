@@ -10,7 +10,11 @@ codex-cli 0.168 in an isolated CODEX_HOME:
 * Importing unchanged content is a no-op (`successes` and `failures` both empty).
 * After the source grows, re-importing appends the new turns to the same thread, unless
   the thread has native Codex work, in which case it is a no-op and nothing changes.
-* The first human message titles the thread; the `title` field does not.
+* The `title` field does not name the thread; Codex shows the first human message. Verified
+  again on 0.168.0-alpha.6, which adds `thread/name/set`: the name it sets is what Codex shows,
+  and it survives later imports that append to the same thread.
+* The thread's cwd is the one passed in `details.sessions`. Codex Desktop groups threads by
+  that cwd; `projectId` stays null after import, as it is for Desktop's own threads.
 * `thread/archive` and `thread/unarchive` are reversible and report no error.
 
 The protocol is marked experimental by OpenAI, so every failure here is expected to be
@@ -44,6 +48,8 @@ class NativeImportResult:
     status: str                  # imported | no_change | failed
     thread_id: str | None = None
     message: str = ""
+    name: str = ""               # the thread's name after the import
+    name_note: str = ""          # why the requested name was not applied
 
 
 def find_codex() -> str | None:
@@ -157,8 +163,13 @@ class CodexBridge:
         return reply["result"]
 
     # -- operations ---------------------------------------------------------------------
-    def import_claude_session(self, path: Path, cwd: str, title: str = "") -> NativeImportResult:
-        """Run Codex's own importer on exactly one Claude transcript."""
+    def import_claude_session(self, path: Path, cwd: str, title: str = "",
+                              previous_name: str = "") -> NativeImportResult:
+        """Run Codex's own importer on exactly one Claude transcript, then name the thread.
+
+        Codex ignores the import's `title`, so a non-empty `title` is applied with
+        `thread/name/set`, but only while the thread is unnamed or still carries
+        `previous_name`, the name ContextBridge gave it: a rename in Codex is kept."""
         item = {"itemType": "SESSIONS",
                 "description": f"ContextBridge handoff of {Path(path).name}", "cwd": None,
                 "details": {"sessions": [{"cwd": cwd, "path": str(path), "title": title or None}]}}
@@ -170,6 +181,26 @@ class CodexBridge:
             done = self._wait_for(
                 lambda m: m.get("method") == "externalAgentConfig/import/completed"
                 and (m.get("params") or {}).get("importId") == import_id, self.timeout)
+            result = self._import_result(done)
+            if result.status == "imported" and result.thread_id and title:
+                self._name_thread(result, title, previous_name)
+        return result
+
+    def _name_thread(self, result: NativeImportResult, name: str, previous_name: str) -> None:
+        try:
+            thread = self._request("thread/read", {"threadId": result.thread_id})["thread"]
+            current = thread.get("name") or ""
+            if current and current not in (name, previous_name):
+                result.name, result.name_note = current, "The thread was renamed in Codex; kept."
+                return
+            if current != name:
+                self._request("thread/name/set", {"threadId": result.thread_id, "name": name})
+            result.name = name
+        except (RuntimeError, KeyError, TypeError) as err:
+            result.name_note = f"Codex did not accept the thread name: {err}"
+
+    @staticmethod
+    def _import_result(done: dict) -> NativeImportResult:
         for group in done["params"].get("itemTypeResults", []):
             if group.get("failures"):
                 failure = group["failures"][0]

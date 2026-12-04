@@ -56,8 +56,10 @@ class FakeCodexBridge:
         self.archived: list[str] = []
         self.unavailable = False
         self.force_no_change = False
+        self.names: dict[str, str] = {}      # thread/name/set, as Codex stores it
+        self.cwds: dict[str, str] = {}
 
-    def import_claude_session(self, path, cwd, title=""):
+    def import_claude_session(self, path, cwd, title="", previous_name=""):
         from contextbridge.codex_bridge import CodexUnavailable
         if self.unavailable:
             raise CodexUnavailable("codex not found (test)")
@@ -120,7 +122,15 @@ class FakeCodexBridge:
             "content_sha256": digest, "imported_thread_id": thread, "imported_at": 1793902720,
             "source_modified_at": 0, "connector_names": [], "title": title})
         self.box.codex_ledger.write_text(json.dumps(ledger), encoding="utf-8")
-        return NativeImportResult("imported", thread_id=thread)
+        self.cwds[thread] = cwd
+        result = NativeImportResult("imported", thread_id=thread)
+        if title:   # the importer ignores `title`; ContextBridge names the thread afterwards
+            current = self.names.get(thread, "")
+            if current and current not in (title, previous_name):
+                result.name, result.name_note = current, "The thread was renamed in Codex; kept."
+            else:
+                self.names[thread] = result.name = title
+        return result
 
     def archive_thread(self, thread_id):
         self.archived.append(thread_id)

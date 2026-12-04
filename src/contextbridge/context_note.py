@@ -28,6 +28,19 @@ def _assistant_text(content: str | list | None) -> str:
     return "" if is_legacy_codex_reasoning(text) else text
 
 
+def codex_records(source: Session) -> list[tuple[int, dict]]:
+    chain = source.raw.get("lineage") or [(source.path, None)]
+    records, problem = codex_records_after({**source.raw, "lineage": chain}, str(chain[0][0]), 0)
+    if problem:
+        raise ValueError(problem)
+    return records
+
+
+def codex_human(body: str) -> str:
+    body = converter.split_user_message(body)[1]
+    return "" if body.lstrip().startswith(converter.NOT_HUMAN_PREFIXES) else body
+
+
 def _messages(source: Session):
     if source.path is None:
         return
@@ -45,11 +58,7 @@ def _messages(source: Session):
                 if msg.get("model") != "<synthetic>":
                     yield role, _assistant_text(msg.get("content"))
     else:
-        chain = source.raw.get("lineage") or [(source.path, None)]
-        records, problem = codex_records_after({**source.raw, "lineage": chain}, str(chain[0][0]), 0)
-        if problem:
-            raise ValueError(problem)
-        for _, record in records:
+        for _, record in codex_records(source):
             if not isinstance(record, dict) or record.get("type") != "response_item":
                 continue
             msg = record.get("payload") or {}
@@ -58,18 +67,19 @@ def _messages(source: Session):
                 continue
             body = converter.text_of(msg.get("content")) if role == "user" else _assistant_text(msg.get("content"))
             if role == "user":
-                body = converter.split_user_message(body)[1]
-                if body.lstrip().startswith(converter.NOT_HUMAN_PREFIXES):
-                    continue
+                body = codex_human(body)
             yield role, body
+
+
+def visible_messages(source: Session) -> tuple[tuple[str, str], ...]:
+    return tuple((role, body) for role, body in _messages(source) if body.strip())
 
 
 def build(source: Session, budget: int | None) -> ContextNote:
     blocks = []
-    for role, body in _messages(source):
-        if body.strip():
-            text = "\n".join(f"> {line}" for line in body.strip().splitlines())
-            blocks.append((role, f"\n{role.title()}\n{text}\n".encode("utf-8", errors="replace")))
+    for role, body in visible_messages(source):
+        text = "\n".join(f"> {line}" for line in body.strip().splitlines())
+        blocks.append((role, f"\n{role.title()}\n{text}\n".encode("utf-8", errors="replace")))
     if not blocks:
         raise ValueError("The source transcript contains no visible user or assistant text.")
 

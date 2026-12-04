@@ -19,6 +19,11 @@ from contextbridge.codex_bridge import CodexBridge  # noqa: E402
 from contextbridge.models import SyncState  # noqa: E402
 
 ENABLED = os.environ.get("CONTEXTBRIDGE_REAL_CODEX") == "1" and shutil.which("codex")
+PASTED = ('<pasted_content id="ab12">\nFix the \\*\\*render\\*\\* queue&#x20;now. '
+          'Keep `\\*\\*literal\\*\\*` and C:\\src\\*\\*old\\*\\* as they are.\n'
+          '```\nprint("\\*\\*raw\\*\\*")\n```\n</pasted_content id="ab12">')
+CLEANED = ('Fix the **render** queue now. Keep `\\*\\*literal\\*\\*` and C:\\src\\*\\*old\\*\\* '
+           'as they are.\n```\nprint("\\*\\*raw\\*\\*")\n```')
 
 
 @unittest.skipUnless(ENABLED, "set CONTEXTBRIDGE_REAL_CODEX=1 with the Codex CLI installed")
@@ -85,6 +90,71 @@ class TestRealImporter(SandboxCase):
         self.assertTrue(list((self.box.codex_home / "archived_sessions").glob(f"*{thread}*")))
         self.real_bridge().unarchive_thread(thread)
         self.assertFalse(list((self.box.codex_home / "archived_sessions").glob(f"*{thread}*")))
+
+    def read_thread(self, thread: str) -> dict:
+        with self.real_bridge() as bridge:
+            return bridge._request("thread/read", {"threadId": thread})["thread"]
+
+    def presented_session(self, cwd: Path, title: str = "") -> str:
+        cwd.mkdir(exist_ok=True)
+        heading = f"# AGENTS.md instructions for {cwd}\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>"
+        sid = self.box.claude_session((heading, "noted"), cwd=cwd)
+        self.box.claude_turn(sid, PASTED, "fixed", cwd=cwd)
+        if title:
+            with self.box.find_claude(sid).open("ab") as fh:
+                fh.write(json.dumps({"type": "custom-title", "customTitle": title,
+                                     "sessionId": sid}).encode() + b"\n")
+        return sid
+
+    def test_title_workspace_and_clean_text(self):
+        """Codex ignores the import's title; ContextBridge names the thread afterwards."""
+        project = self.box.root / "VideoRenderer"
+        sid = self.presented_session(project, "Render queue fix")
+        original = self.box.find_claude(sid).read_bytes()
+        report = self.send("claude", sid, CODEX)
+        self.assertEqual(report.status, "committed")
+        thread = self.read_thread(report.dest_id)
+        self.assertEqual(thread["name"], "Render queue fix")
+        self.assertEqual(converter.normalize_path(thread["cwd"]), str(project))
+        self.assertNotIn("AGENTS.md", thread["preview"])
+        self.assertEqual(self.box.codex_humans(report.dest_id), [CLEANED])
+        self.assertEqual(self.box.find_claude(sid).read_bytes(), original)
+        self.assertFalse(list(self.box.claude_home.glob("projects/contextbridge-handoffs/*")))
+
+        # A repeat transfer appends to the same thread and keeps a rename made in Codex.
+        with self.real_bridge() as bridge:
+            bridge._request("thread/name/set", {"threadId": report.dest_id, "name": "Mine"})
+        self.box.claude_turn(sid, "now the \\*\\*encoder\\*\\*", "done", cwd=project)
+        again = self.send("claude", sid, CODEX)
+        self.assertEqual(again.dest_id, report.dest_id)
+        self.assertEqual(self.box.codex_humans(report.dest_id), [CLEANED, "now the **encoder**"])
+        self.assertEqual(self.read_thread(report.dest_id)["name"], "Mine")
+        self.assertEqual(len(self.thread_files()), 1)
+
+    def test_untitled_and_standalone_conversation(self):
+        scratch = self.box.root / "scratch-chat"
+        sid = self.presented_session(scratch)
+        report = self.send("claude", sid, CODEX)
+        thread = self.read_thread(report.dest_id)
+        self.assertTrue(thread["name"].startswith("Fix the render queue now."), thread["name"])
+        self.assertEqual(converter.normalize_path(thread["cwd"]), str(scratch))
+        self.assertIsNone(thread.get("projectId"))
+
+    def test_staged_thread_with_native_work_is_not_written_to(self):
+        sid = self.presented_session(self.box.project, "Render queue fix")
+        thread = self.send("claude", sid, CODEX).dest_id
+        rollout = next((self.box.codex_home / "sessions").rglob(f"*{thread}*"))
+        with rollout.open("ab") as fh:
+            for row in (self.box.ev_task_started("n1"), self.box.ev_user("native codex work"),
+                        self.box.ev_assistant("ok"), self.box.ev_done("n1")):
+                fh.write(json.dumps(row).encode() + b"\n")
+        before = rollout.read_bytes()
+        self.box.claude_turn(sid, "claude moved on", "ok")
+        report = self.send("claude", sid, CODEX)
+        self.assertEqual(report.strategy, "delta_import")
+        self.assertNotEqual(report.dest_id, thread)
+        self.assertEqual(rollout.read_bytes(), before)
+        self.assertEqual(self.read_thread(report.dest_id)["name"], "Render queue fix")
 
     def test_full_round_trip_with_real_importer_and_real_state_db(self):
         """Codex A -> Claude B -> Codex C -> Claude B, with Codex's own files and database."""

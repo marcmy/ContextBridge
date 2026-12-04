@@ -18,10 +18,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
-from . import context_note, converter
-from . import desktop_register
+from . import antigravity_history, antigravity_import, antigravity_projects, context_note, converter
+from . import desktop_register, text_cleanup
 from .context_budget import bound_record, estimate_tokens
-from .history_summary import _fit_bytes, claude_summary, evidence_turns, offline_digest
+from .history_summary import (_fit_bytes, claude_summary, evidence_turns, is_legacy_codex_reasoning,
+                              offline_digest)
 
 from . import __version__, scan
 from .codex_bridge import CodexBridge, CodexUnavailable
@@ -117,6 +118,7 @@ class HandoffPlan:
     blocked: str = ""
     dest_id: str = ""
     dest_path: str = ""
+    dest_title: str = ""
     # Dry-run numbers.
     stats: dict = field(default_factory=dict)
     budget: dict | None = None
@@ -127,6 +129,7 @@ class HandoffPlan:
     estimated_after: int | None = None
     summary_note: str = ""
     context_note: str = ""
+    native_history: tuple[antigravity_history.Entry, ...] = ()
     # State to re-check at execution.
     source_state: tuple[int, int] | None = None
     dest_state: tuple[int, int] | None = None
@@ -159,6 +162,7 @@ class _Outcome:
     status: str = "committed"
     title: str = ""
     merged_range: tuple[int, int] | None = None     # transcript bytes a merge added
+    codex_name: str = ""                            # the name ContextBridge gave a Codex thread
 
 
 def _sha(path: Path) -> str:
@@ -243,30 +247,62 @@ class HandoffEngine:
 
     def _plan_context_note(self, source: Session, target: Provider, options: HandoffOptions,
                            strategy: str | None) -> HandoffPlan:
-        if strategy not in (None, "context_note"):
-            raise HandoffError("Antigravity handoffs use the context_note transfer type.")
+        native = target is ANTIGRAVITY
+        key = "native_antigravity" if native else "context_note"
+        if strategy not in (None, key):
+            raise HandoffError(f"This Antigravity handoff uses the {key} transfer type.")
         options = replace(options, summary_mode="off", summary_authorized=False, register_desktop=False)
+        if native:
+            options = replace(options, context_budget=None)
         options.validate()
         if source.provider is CODEX:
             source = self.discovery.codex_source_for_preview(source)
-        assessment = Assessment(None, SyncState.NOT_TRANSFERRED, "Ready to prepare a context draft.")
-        option = StrategyOption("context_note", "Prepare context for a new conversation",
-                                "Review the visible messages, then paste the draft in the destination.",
-                                recommended=True)
+        detail = ("Import into a new Antigravity Desktop conversation."
+                  if native else "Ready to prepare a context draft.")
+        assessment = Assessment(None, SyncState.NOT_TRANSFERRED, detail)
+        option = (StrategyOption(key, "Create a native Antigravity conversation",
+                                 "Quit Antigravity Desktop before importing, then reopen it "
+                                 "to continue the conversation from the sidebar.", recommended=True)
+                  if native else StrategyOption(key, "Prepare context for a new conversation",
+                                                "Review the visible messages, then paste the draft "
+                                                "in the destination.", recommended=True))
         plan = HandoffPlan(source, target, assessment, [option], option.key, options)
         self._workspace_report(plan, {})
         self._safety_checks(plan, {})
+        if native and not plan.blocked:
+            plan.blocked = antigravity_import.unavailable(self.roots.antigravity_home)
         if plan.can_execute:
             try:
                 plan.source_state = scan.file_state(source.path)
-                draft = context_note.build(source, options.context_budget)
+                if native:
+                    history = antigravity_history.read(source)
+                    if not any(entry.kind == "user" for entry in history):
+                        raise ValueError("The source needs at least one visible user message.")
+                else:
+                    draft = context_note.build(source, options.context_budget)
             except (OSError, ValueError, RuntimeError, EOFError) as err:
-                plan.blocked = f"Could not prepare the context draft: {err}"
+                plan.blocked = f"Could not prepare the conversation: {err}"
             else:
-                plan.context_note = draft.text
-                plan.budget = draft.budget
-                plan.new_human, plan.new_assistant = draft.human, draft.assistant
-                plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
+                if native:
+                    plan.native_history = history
+                    prompt = next(entry.text for entry in history if entry.kind == "user")
+                    plan.dest_title = text_cleanup.conversation_title(source.title, prompt)
+                    ws = plan.workspace
+                    project = antigravity_projects.select(
+                        self.roots.antigravity_home, source.cwd, ws.root, ws.branch,
+                        source_project=source.project)
+                    destination = f"Create project {project.name}" if project.create else f"Open under {project.name}"
+                    plan.workspace_notes.append(f"{destination} in Antigravity Desktop.")
+                    plan.context_note = antigravity_history.preview(history)
+                    plan.new_human = sum(entry.kind == "user" for entry in history)
+                    plan.new_assistant = sum(entry.kind == "assistant" for entry in history)
+                    plan.stats = {kind: sum(entry.kind == kind for entry in history)
+                                  for kind in ("tool_call", "tool_result")}
+                else:
+                    plan.context_note = draft.text
+                    plan.budget = draft.budget
+                    plan.new_human, plan.new_assistant = draft.human, draft.assistant
+                    plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
         return plan
 
     def _codex_strategies(self, s: Session, a: Assessment, sessions: dict) -> list[StrategyOption]:
@@ -610,7 +646,9 @@ class HandoffEngine:
                     or any(first < pos <= last for first, last in merged)):
                 earlier.append(rec)
             elif not rec.get("isMeta"):
-                chain.append(rec)
+                cleaned = _clean_for_codex(rec)
+                if cleaned is not None:
+                    chain.append(cleaned)
         humans = sum(1 for r in chain if scan.human_text(r))
         assistants = sum(1 for r in chain if r.get("type") == "assistant"
                          and (r.get("message") or {}).get("model") not in scan.SYNTHETIC_MODELS)
@@ -766,6 +804,20 @@ class HandoffEngine:
 
     def _run_strategy(self, plan, sessions, say, cancel) -> _Outcome:
         strategy = plan.strategy
+        if strategy == "native_antigravity":
+            say("Creating and checking the local Antigravity conversation…")
+            self._check_cancel(cancel)
+            sid, path = antigravity_import.import_conversation(
+                self.roots.antigravity_home, plan.native_history, plan.dest_title, plan.source.cwd,
+                git_root=plan.workspace.root, branch=plan.workspace.branch, source_project=plan.source.project)
+            return _Outcome(
+                status="native_imported", dest_id=sid, dest_path=str(path),
+                title=plan.dest_title, budget=plan.budget, new_human=plan.new_human,
+                new_assistant=plan.new_assistant, stats=plan.stats,
+                validation=["Verified the saved message and tool steps before registration."],
+                follow_up=["Open Antigravity Desktop and select the imported session in the sidebar. "
+                           "Check its workspace before continuing."],
+            )
         if strategy == "context_note":
             say("Saving the reviewed context draft…")
             self._check_cancel(cancel)
@@ -919,14 +971,21 @@ class HandoffEngine:
 
     # -- Claude -> Codex -----------------------------------------------------------------
     def _run_native(self, plan: HandoffPlan, sessions: dict, say, cancel) -> _Outcome:
+        if plan.strategy == "native_import":
+            # Codex reads a cleaned copy, staged like a handoff file so later imports of that
+            # copy append to the same thread. The original transcript is never written.
+            return self._run_delta(plan, sessions, say, cancel)
+        # A thread imported from the original transcript before copies were staged: Codex
+        # keys that thread on the original path, so only that path appends to it.
         source = plan.source
         built = self._build_delta(plan, sessions, dry_run=False)
         path = Path(source.path)
         size_before = path.stat().st_size
         self._check_cancel(cancel)
         say("Running Codex's importer on this session")
+        name, previous = self._codex_name(plan, built)
         try:
-            result = self.bridge_factory().import_claude_session(path, source.cwd, source.title)
+            result = self.bridge_factory().import_claude_session(path, source.cwd, name, previous)
         except CodexUnavailable as err:
             return self._assisted(plan, path, built, str(err))
         if result.status == "failed":
@@ -934,8 +993,16 @@ class HandoffEngine:
         if result.status == "no_change":
             raise HandoffError(result.message + " Nothing was changed in either application. If "
                                "that thread has its own work, send a continuation instead.")
-        return self._codex_outcome(plan, result.thread_id, built, path, size_before,
+        return self._codex_outcome(plan, result, built, path, size_before,
                                    relation="native_import", delta_path="")
+
+    def _codex_name(self, plan: HandoffPlan, built: dict) -> tuple[str, str]:
+        """(name for the Codex thread, the name ContextBridge gave that thread last time)."""
+        prompt = next((text for text in map(scan.human_text, built["records"]) if text), "")
+        name = text_cleanup.conversation_title(plan.source.title, prompt)
+        link = plan.assessment.link
+        refreshing = plan.strategy in ("native_refresh", "delta_refresh") and link is not None
+        return name, (link.meta.get("codex_name", "") if refreshing else "")
 
     def _run_delta(self, plan: HandoffPlan, sessions: dict, say, cancel) -> _Outcome:
         source = plan.source
@@ -965,9 +1032,14 @@ class HandoffEngine:
             converter.atomic_write_bytes(delta_file, converter.jsonl_bytes(lines))
         self._check_cancel(cancel)
         say("Running Codex's importer on the handoff file")
+        name, previous = self._codex_name(plan, built)
         try:
-            result = self.bridge_factory().import_claude_session(delta_file, source.cwd, source.title)
+            result = self.bridge_factory().import_claude_session(delta_file, source.cwd, name, previous)
         except CodexUnavailable as err:
+            if plan.strategy == "native_import":
+                # Codex's own import dialog lists the session where Claude keeps it.
+                delta_file.unlink(missing_ok=True)
+                return self._assisted(plan, path, built, str(err))
             return self._assisted(plan, delta_file, built, str(err))
         if result.status != "imported":
             self._file_away(delta_file, keep_archive=refreshing)
@@ -975,9 +1047,11 @@ class HandoffEngine:
         self.roots.deltas_dir.mkdir(parents=True, exist_ok=True)
         archived = self.roots.deltas_dir / delta_file.name
         delta_file.replace(archived)
-        thread = result.thread_id or (plan.dest_id if refreshing else "")
-        return self._codex_outcome(plan, thread, built, path, size_before,
-                                   relation="delta_import", delta_path=str(archived))
+        if not result.thread_id and refreshing:
+            result.thread_id = plan.dest_id
+        relation = "native_import" if plan.strategy == "native_import" else "delta_import"
+        return self._codex_outcome(plan, result, built, path, size_before,
+                                   relation=relation, delta_path=str(archived))
 
     def _delta_lines(self, records: list[dict], note: str, delta_id: str, source: Session,
                      parent: str | None, plan: HandoffPlan) -> list[str]:
@@ -1018,8 +1092,9 @@ class HandoffEngine:
                        "after Codex records the import."],
             title=plan.source.title)
 
-    def _codex_outcome(self, plan: HandoffPlan, thread_id: str | None, built: dict, path: Path,
+    def _codex_outcome(self, plan: HandoffPlan, result, built: dict, path: Path,
                        size_before: int, *, relation: str, delta_path: str) -> _Outcome:
+        thread_id = result.thread_id
         if not thread_id:
             raise HandoffError("Codex finished the import without naming a thread.")
         rollouts = RolloutIndex(self.roots)
@@ -1039,6 +1114,12 @@ class HandoffEngine:
                                f"than the {expected} transferred. Inspect it before retrying.")
         checks.append(f"The thread holds at least the {expected} human turn(s) sent.")
         checks.append("Source transcript was not changed by the import.")
+        follow_up = ["Open the thread in Codex to confirm it appears; the Codex app may need "
+                     "a relaunch to show new imported threads."]
+        if result.name_note:
+            follow_up.append(result.name_note)
+        elif result.name:
+            checks.append(f'Codex names the thread "{result.name}".')
         src_offset = built["end"]
         return _Outcome(
             dest_id=thread_id, dest_path=str(newest), relation=relation,
@@ -1046,9 +1127,8 @@ class HandoffEngine:
             dst_pos=(str(newest), info["import_end"], None), delta_path=delta_path,
             stats=built["stats"], new_human=built["stats"]["human"],
             new_assistant=built["stats"]["assistant"], summary=built["summary"], validation=checks,
-            follow_up=["Open the thread in Codex to confirm it appears; the Codex app may need "
-                       "a relaunch to show new imported threads."],
-            title=plan.source.title)
+            follow_up=follow_up, title=result.name or plan.source.title,
+            codex_name="" if result.name_note else result.name)
 
     # -- durability ----------------------------------------------------------------------
     def _validate_written(self, target: Path, start: int, root: str | None,
@@ -1127,6 +1207,8 @@ class HandoffEngine:
                 link.bounded = True
             link.meta.update({"mode": plan.options.mode, "contextBudget": plan.options.context_budget,
                               "summaryMode": plan.options.summary_mode})
+            if outcome.codex_name:
+                link.meta["codex_name"] = outcome.codex_name
             if plan.target is CODEX and not outcome.delta_path:
                 # Codex's ledger entry for this import is already represented here.
                 link.meta["codex_ledger_sha"] = _whole_file_sha(source.path)
@@ -1135,7 +1217,7 @@ class HandoffEngine:
         report.status = outcome.status
         report.dest_id = outcome.dest_id
         report.dest_path = outcome.dest_path
-        if outcome.status != "draft_ready":
+        if outcome.status not in ("draft_ready", "native_imported"):
             report.new_checkpoint = {"source": _pos(outcome.src_pos), "destination": _pos(outcome.dst_pos)}
         report.relation = outcome.relation
         report.new_human = outcome.new_human
@@ -1148,7 +1230,7 @@ class HandoffEngine:
         report.delta_path = outcome.delta_path
         report.validation = outcome.validation
         report.follow_up = outcome.follow_up
-        if outcome.status != "draft_ready":
+        if outcome.status not in ("draft_ready", "native_imported"):
             report.follow_up = report.follow_up + [
                 "A completed transfer moves conversation history only. It does not prove the task "
                 "itself is finished or correctly resumed, and the destination must still have the "
@@ -1165,6 +1247,43 @@ class HandoffEngine:
                                    error=report.error or None, dst_id=report.dest_id or None,
                                    dst_path=report.dest_path or None)
         return report
+
+
+_PRIVATE_BLOCKS = ("thinking", "redacted_thinking")
+
+
+def _clean_for_codex(rec: dict) -> dict | None:
+    """A copy of a Claude record as Codex should read it, or None when nothing is left.
+
+    Human text loses background (AGENTS.md instructions, reminders) and the chat client's
+    transport (paste wrappers, entities, escaped Markdown); code keeps its literal text.
+    Private model reasoning is dropped. Tool calls and results pass through unchanged."""
+    msg = rec.get("message") or {}
+    content = msg.get("content")
+    if rec.get("type") == "user":
+        if isinstance(content, str):
+            text = text_cleanup.human_prompt(content)
+            return {**rec, "message": {**msg, "content": text}} if text else None
+        if not isinstance(content, list) or any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return rec
+        blocks = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = text_cleanup.human_prompt(block.get("text", ""))
+                if text:
+                    blocks.append({**block, "text": text})
+            else:
+                blocks.append(block)
+        return {**rec, "message": {**msg, "content": blocks}} if blocks else None
+    if rec.get("type") == "assistant":
+        if isinstance(content, str):
+            return None if is_legacy_codex_reasoning(content) else rec
+        if isinstance(content, list):
+            blocks = [b for b in content
+                      if not (isinstance(b, dict) and b.get("type") in _PRIVATE_BLOCKS)]
+            return {**rec, "message": {**msg, "content": blocks}} if blocks else None
+    return rec
 
 
 def _with_plain_prompt(rec: dict) -> dict:

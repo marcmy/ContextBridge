@@ -379,10 +379,16 @@ class TestClaudeToCodex(SandboxCase):
     def test_native_session_uses_codex_importer_for_that_session_only(self):
         other = self.box.claude_session(("unrelated session", "leave me alone"))
         sid = self.box.claude_session(("plan the feature", "plan"), ("build the feature", "built"))
+        original = self.box.find_claude(sid).read_bytes()
         report = self.send("claude", sid, CODEX)
         self.assertEqual(report.strategy, "native_import")
-        self.assertEqual(self.box.bridge.imports, [str(self.box.find_claude(sid))])
+        # Codex reads one cleaned copy of exactly this session; the transcript is untouched.
+        self.assertEqual(len(self.box.bridge.imports), 1)
+        staged = Path(self.box.bridge.imports[0])
+        self.assertEqual(staged.parent, self.app.roots.handoff_project)
+        self.assertEqual(self.box.find_claude(sid).read_bytes(), original)
         self.assertEqual(self.box.codex_humans(report.dest_id), ["plan the feature", "build the feature"])
+        self.assertEqual(self.box.bridge.names[report.dest_id], "plan the feature")
         self.assertEqual(self.get("claude", sid).state, SyncState.UNCHANGED)
         self.assertEqual(self.get("codex", report.dest_id).state, SyncState.UNCHANGED)
         self.assertEqual(self.get("claude", other).state, SyncState.NOT_TRANSFERRED)
@@ -392,10 +398,25 @@ class TestClaudeToCodex(SandboxCase):
         report = self.send("claude", sid, CODEX)
         self.box.claude_turn(sid, "build it now", "built")
         again = self.send("claude", sid, CODEX)
-        self.assertEqual(again.strategy, "native_refresh")
+        self.assertEqual(again.strategy, "delta_refresh")
         self.assertEqual(again.dest_id, report.dest_id)
+        # The same staged copy grows, so Codex's importer appends to the same thread.
+        self.assertEqual(len(set(self.box.bridge.imports)), 1)
         self.assertEqual(self.box.codex_humans(report.dest_id), ["plan the feature", "build it now"])
         self.assertEqual(self.get("claude", sid).state, SyncState.UNCHANGED)
+
+    def test_legacy_native_link_still_refreshes_from_the_original(self):
+        """A thread Codex imported from the transcript itself is keyed on that path."""
+        sid = self.box.claude_session(("plan the feature", "plan"))
+        path = self.box.find_claude(sid)
+        thread = self.box.bridge.import_claude_session(path, str(self.box.project)).thread_id
+        self.box.claude_turn(sid, "build it now", "built")
+        again = self.send("claude", sid, CODEX)
+        self.assertEqual(again.strategy, "native_refresh")
+        self.assertEqual(again.dest_id, thread)
+        self.assertEqual(self.box.bridge.imports[-1], str(path))
+        self.assertEqual(self.box.codex_humans(thread), ["plan the feature", "build it now"])
+        self.assertEqual(self.box.bridge.names[thread], "plan the feature")
 
     def test_videorenderer_scenario_is_protected(self):
         """A Claude session imported by Codex and continued there: the real thread has newer
@@ -497,6 +518,117 @@ class TestClaudeToCodex(SandboxCase):
         session = self.get("codex", report.dest_id)
         self.assertEqual(session.state, SyncState.MISSING_DEST)
         self.assertIn("gone", session.state_detail)
+
+
+AGENTS_HEADING = "# AGENTS.md instructions for {cwd}\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>"
+PASTED = ('<pasted_content id="ab12">\nFix the \\*\\*render\\*\\* queue&#x20;now. '
+          'Keep `\\*\\*literal\\*\\*` and C:\\src\\*\\*old\\*\\* as they are.\n'
+          '```\nprint("\\*\\*raw\\*\\*")\n```\n</pasted_content id="ab12">')
+
+
+class TestClaudeToCodexPresentation(SandboxCase):
+    """Title, workspace and user text as Codex receives them, matching Send to Antigravity."""
+
+    def session(self, cwd: Path, title: str = "") -> str:
+        cwd.mkdir(exist_ok=True)
+        sid = self.box.claude_session((AGENTS_HEADING.format(cwd=cwd), "noted"), cwd=cwd)
+        self.box.claude_turn(sid, PASTED, "fixed", cwd=cwd)
+        path = self.box.find_claude(sid)
+        rows = []
+        if title:
+            rows.append({"type": "custom-title", "customTitle": title, "sessionId": sid})
+        tail = converter.transcript_tail(path)["leaf"]
+        rows.append({"parentUuid": tail, "isSidechain": False, "type": "assistant", "cwd": str(cwd),
+                     "sessionId": sid, "uuid": "a" * 8 + "-1111-4111-8111-111111111111",
+                     "timestamp": self.box.clock.next(),
+                     "message": {"role": "assistant", "model": "claude-opus-5-5",
+                                 "content": [{"type": "thinking", "thinking": "private plan",
+                                              "signature": "sig"},
+                                             {"type": "text", "text": "shipped"}]}})
+        with path.open("ab") as fh:
+            for row in rows:
+                fh.write(json.dumps(row).encode() + b"\n")
+        return sid
+
+    def staged_records(self) -> list[dict]:
+        staged = self.app.roots.deltas_dir / Path(self.box.bridge.imports[-1]).name
+        return [json.loads(line) for line in staged.read_bytes().splitlines()]
+
+    def test_title_workspace_and_text_reach_codex_cleaned(self):
+        project = self.box.root / "VideoRenderer"
+        sid = self.session(project, title="Render queue fix")
+        original = self.box.find_claude(sid).read_bytes()
+        report = self.send("claude", sid, CODEX)
+        thread = report.dest_id
+        self.assertEqual(self.box.bridge.names[thread], "Render queue fix")
+        self.assertEqual(report.title, "Render queue fix")
+        self.assertEqual(self.box.bridge.cwds[thread], str(project))
+        self.assertEqual(self.box.find_claude(sid).read_bytes(), original)
+        humans = self.box.codex_humans(thread)
+        self.assertEqual(len(humans), 1, humans)     # the AGENTS.md turn is background
+        text = humans[0]
+        self.assertTrue(text.startswith("Fix the **render** queue now."), text)
+        self.assertIn("`\\*\\*literal\\*\\*`", text)
+        self.assertIn("C:\\src\\*\\*old\\*\\*", text)
+        self.assertIn('print("\\*\\*raw\\*\\*")', text)
+        self.assertNotIn("pasted_content", text)
+        self.assertNotIn("&#x20;", text)
+        dumped = json.dumps(self.staged_records())
+        self.assertNotIn("private plan", dumped)
+        self.assertNotIn("AGENTS.md instructions", dumped)
+        self.assertIn("shipped", dumped)
+
+    def test_generated_heading_never_names_the_thread(self):
+        project = self.box.root / "VideoRenderer"
+        sid = self.session(project)     # no custom title: the first prompt names it
+        report = self.send("claude", sid, CODEX)
+        name = self.box.bridge.names[report.dest_id]
+        self.assertTrue(name.startswith("Fix the render queue now."), name)
+        self.assertNotIn("AGENTS.md", name)
+
+    def test_repeat_transfer_keeps_thread_and_a_codex_rename(self):
+        project = self.box.root / "VideoRenderer"
+        sid = self.session(project, title="Render queue fix")
+        report = self.send("claude", sid, CODEX)
+        self.box.bridge.names[report.dest_id] = "My own name"     # renamed in Codex
+        self.box.claude_turn(sid, "now the \\*\\*encoder\\*\\*", "done", cwd=project)
+        again = self.send("claude", sid, CODEX)
+        self.assertEqual(again.strategy, "delta_refresh")
+        self.assertEqual(again.dest_id, report.dest_id)
+        self.assertEqual(self.box.bridge.names[report.dest_id], "My own name")
+        self.assertEqual(self.box.codex_humans(report.dest_id)[-1], "now the **encoder**")
+        self.assertTrue(any("renamed in Codex" in f for f in again.follow_up))
+
+    def test_repeat_transfer_follows_a_new_source_title(self):
+        project = self.box.root / "VideoRenderer"
+        sid = self.session(project, title="Render queue fix")
+        report = self.send("claude", sid, CODEX)
+        path = self.box.find_claude(sid)
+        self.box.claude_turn(sid, "and the encoder too", "done", cwd=project)
+        with path.open("ab") as fh:
+            fh.write(json.dumps({"type": "custom-title", "customTitle": "Renderer overhaul",
+                                 "sessionId": sid}).encode() + b"\n")
+        self.send("claude", sid, CODEX)
+        self.assertEqual(self.box.bridge.names[report.dest_id], "Renderer overhaul")
+
+    def test_standalone_conversation_keeps_its_own_cwd(self):
+        scratch = self.box.root / "scratch-chat"
+        sid = self.session(scratch, title="Quick question")
+        report = self.send("claude", sid, CODEX)
+        self.assertEqual(self.box.bridge.cwds[report.dest_id], str(scratch))
+        self.assertEqual(self.box.bridge.names[report.dest_id], "Quick question")
+
+    def test_continuation_thread_is_named_for_the_conversation(self):
+        project = self.box.root / "VideoRenderer"
+        sid = self.session(project, title="Render queue fix")
+        first = self.send("claude", sid, CODEX)
+        self.box.codex_turn(first.dest_id, "codex did work", "ok")
+        self.box.claude_turn(sid, "claude did more", "ok", cwd=project)
+        cont = self.send("claude", sid, CODEX)
+        self.assertEqual(cont.strategy, "delta_import")
+        self.assertNotEqual(cont.dest_id, first.dest_id)
+        self.assertEqual(self.box.bridge.names[cont.dest_id], "Render queue fix")
+        self.assertEqual(self.box.codex_humans(cont.dest_id)[-1], "claude did more")
 
 
 class TestRoundTrip(SandboxCase):
