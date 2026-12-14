@@ -49,7 +49,7 @@ class TestNativeRegistration(unittest.TestCase):
 
     def test_registers_only_after_verification(self):
         with patch.object(imports, "unavailable", return_value=""), patch.object(imports, "_closed"), \
-                patch.object(imports, "_check_version"), patch.object(imports, "_seed", side_effect=self._seed):
+                patch.object(imports, "_seed", side_effect=self._seed):
             sid, path = imports.import_conversation(self.home, HISTORY, "Native history", str(self.home))
         self.assertEqual(path, self.conversations / f"{sid}.db")
         imports._validate(path, sid, list(imports._saved_steps(HISTORY, b"")))
@@ -68,7 +68,7 @@ class TestNativeRegistration(unittest.TestCase):
         subfolder = workspace / "src"
         subfolder.mkdir(parents=True)
         with patch.object(imports, "unavailable", return_value=""), patch.object(imports, "_closed"), \
-                patch.object(imports, "_check_version"), patch.object(imports, "_seed", side_effect=self._seed):
+                patch.object(imports, "_seed", side_effect=self._seed):
             for title in ("First history", "Second history"):
                 imports.import_conversation(self.home, HISTORY, title, str(subfolder),
                                             git_root=str(workspace), branch="main")
@@ -81,9 +81,25 @@ class TestNativeRegistration(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT DISTINCT project_id FROM conversation_summaries").fetchall(),
                              [(project["id"],)])
 
+    def test_incompatible_index_leaves_existing_conversations_intact(self):
+        with closing(sqlite3.connect(self.index)) as conn, conn:
+            conn.execute("ALTER TABLE conversation_summaries DROP COLUMN project_id")
+            conn.execute("INSERT INTO conversation_summaries (conversation_id) VALUES ('existing')")
+
+        with patch.object(imports, "unavailable", return_value=""), patch.object(imports, "_closed"), \
+                patch.object(imports, "_seed", side_effect=self._seed):
+            with self.assertRaisesRegex(RuntimeError, "Could not register the Antigravity conversation"):
+                imports.import_conversation(self.home, HISTORY, "Native history", "")
+
+        with closing(sqlite3.connect(self.index)) as conn:
+            self.assertEqual(conn.execute("SELECT conversation_id FROM conversation_summaries").fetchall(),
+                             [("existing",)])
+        self.assertEqual(list(self.conversations.iterdir()), [])
+        self.assertFalse((self.home / "annotations").exists())
+
     def test_failed_publish_rolls_back_the_index(self):
         with patch.object(imports, "unavailable", return_value=""), patch.object(imports, "_closed"), \
-                patch.object(imports, "_check_version"), patch.object(imports, "_seed", side_effect=self._seed), \
+                patch.object(imports, "_seed", side_effect=self._seed), \
                 patch.object(imports.os, "link", side_effect=OSError("publish failed")):
             with self.assertRaisesRegex(OSError, "publish failed"):
                 imports.import_conversation(self.home, HISTORY, "Native history", "")

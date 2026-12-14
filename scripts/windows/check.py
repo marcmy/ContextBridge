@@ -3,12 +3,15 @@ import os
 import subprocess
 import sys
 import tempfile
-import uuid
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from contextbridge import antigravity_import as importer, antigravity_projects
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from contextbridge import antigravity_import as importer
+from test_antigravity_import import INDEX_SQL
 
 app = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="ContextBridge test ") as folder:
@@ -23,15 +26,24 @@ with tempfile.TemporaryDirectory(prefix="ContextBridge test ") as folder:
     if not (root / "app/lineage.db").is_file() or (root / "window.png").stat().st_size < 1000:
         raise RuntimeError("The installed app did not load the isolated profile")
     print("Packaged GUI started", flush=True)
-    with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(app)):
-        _, worker = importer._programs()
-    sid = str(uuid.uuid4())
+    # A disposable Desktop profile and presence marker. The real packaged SDK
+    # must create a database and the importer must publish it in the index.
+    desktop = root / "Programs/antigravity/Antigravity.exe"
+    desktop.parent.mkdir(parents=True)
+    desktop.touch()
+    home = root / "antigravity"
+    (home / "conversations").mkdir(parents=True, exist_ok=True)
+    index = home / "conversation_summaries.db"
+    with closing(sqlite3.connect(index)) as db, db:
+        db.execute(INDEX_SQL)
     history = (importer.Entry("user", "Sample question"), importer.Entry("assistant", "Sample answer"))
-    stamp = importer._int(1, 1767225600)
-    steps = list(importer._saved_steps(history, stamp))
-    project = antigravity_projects.Project("outside-of-project", "")
-    metadata = importer._trajectory_metadata(sid, stamp, project)
-    trajectory = importer._trajectory(sid, steps, metadata)
-    path = importer._seed(worker, root, sid, trajectory, "")
-    importer._validate(path, sid, steps)
-    print("Bundled Antigravity worker created verified offline history")
+    with (patch.dict(os.environ, LOCALAPPDATA=str(root)),
+          patch.object(sys, "frozen", True, create=True),
+          patch.object(sys, "executable", str(app))):
+        sid, path = importer.import_conversation(home, history, "Installer test", "")
+    importer._validate(path, sid, list(importer._saved_steps(history, b"")))
+    with closing(sqlite3.connect(index)) as db:
+        rows = db.execute("SELECT conversation_id, step_count FROM conversation_summaries").fetchall()
+        if rows != [(sid, 2)]:
+            raise RuntimeError("Missing or incorrect conversation index entry")
+    print("Bundled Antigravity worker created and registered verified offline history")

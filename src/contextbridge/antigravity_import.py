@@ -20,7 +20,6 @@ from .antigravity_history import Entry
 from .text_cleanup import conversation_title
 
 _INDEX = "conversation_summaries.db"
-_DESKTOP_VERSION = "2.37.0"
 _USER = 14
 _MODEL = 15
 _GENERIC = 132
@@ -55,18 +54,6 @@ def _closed() -> None:
     )
     if any(row and row[0].casefold() == "antigravity.exe" for row in csv.reader(output.splitlines())):
         raise RuntimeError("Close all Antigravity Desktop windows and quit it before importing.")
-
-
-def _check_version(desktop: Path) -> None:
-    version = subprocess.check_output(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         "(Get-Item -LiteralPath $env:CONTEXTBRIDGE_DESKTOP_EXE).VersionInfo.FileVersion"],
-        env={**os.environ, "CONTEXTBRIDGE_DESKTOP_EXE": str(desktop)},
-        text=True, errors="replace", timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
-    ).strip()
-    if version != _DESKTOP_VERSION:
-        raise RuntimeError(f"Native import was verified on Antigravity Desktop {_DESKTOP_VERSION}. "
-                           f"This installation reports {version or 'an unknown version'}.")
 
 
 def _varint(value: int) -> bytes:
@@ -210,10 +197,9 @@ def import_conversation(home: Path, history: tuple[Entry, ...],
         raise RuntimeError("A native conversation needs at least one visible user message.")
     try:
         _closed()
-        desktop, sdk = _programs()
-        _check_version(desktop)
     except subprocess.SubprocessError as err:
-        raise RuntimeError("Could not verify that the supported Antigravity Desktop is closed.") from err
+        raise RuntimeError("Could not verify that Antigravity Desktop is closed.") from err
+    _, sdk = _programs()
     sid = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     stamp = _int(1, int(now.timestamp())) + _int(2, now.microsecond * 1000)

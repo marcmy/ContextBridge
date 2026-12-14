@@ -23,7 +23,6 @@ Installed apps**. Your conversations and `~/.contextbridge` history stay in plac
 <details>
 <summary>Run from source or use the command line</summary>
 
-
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -e .[gui]
@@ -70,13 +69,16 @@ conversation in the sidebar. ContextBridge reuses a matching local project by fo
 one for a source project when needed, or lists the import under **Conversations**. It preserves
 the conversation title and cleans chat paste wrappers and formatting escapes from user messages.
 
-The Windows installer already includes the SDK.
+The Windows installer includes SDK **0.1.24**. Native imports no longer require a specific
+Desktop version. ContextBridge checks that Desktop is closed, validates the generated
+conversation and rolls back registration if the local index is incompatible. We tested
+Desktop **2.37.0** and **2.39.0**, plus offline registration against an empty copy of the
+**2.40.0** index schema.
 
 <details>
 <summary>SDK setup for source installations</summary>
 
-Native import is verified on Windows with Antigravity Desktop **2.37.0** and Python SDK
-**0.1.24**. Install the SDK in a separate Python 3.12 environment:
+Install the SDK in a separate Python 3.12 environment:
 
 ```powershell
 uv venv --python 3.12 "$env:LOCALAPPDATA\AntigravitySDK\.venv"
