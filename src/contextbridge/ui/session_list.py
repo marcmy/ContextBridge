@@ -21,12 +21,13 @@ COL_TITLE, COL_AGENT, COL_STATUS, COL_ACTIVITY, COL_TURNS = range(5)
 
 STATUS_FILTERS = [
     ("All statuses", None),
-    ("Ready to send", {SyncState.SOURCE_ADVANCED, SyncState.NOT_TRANSFERRED}),
+    ("Ready to send", {SyncState.SOURCE_ADVANCED, SyncState.NOT_TRANSFERRED, SyncState.COPIED}),
     ("New work elsewhere", {SyncState.DEST_ADVANCED}),
-    ("Both advanced", {SyncState.BOTH_ADVANCED}),
-    ("Imported, unchanged", {SyncState.UNCHANGED}),
+    ("Both changed", {SyncState.BOTH_ADVANCED}),
+    ("Up to date", {SyncState.UNCHANGED}),
+    ("Copy sent", {SyncState.COPIED}),
     ("Possible duplicates", {SyncState.POSSIBLE_DUPLICATE}),
-    ("Problems", {SyncState.MISSING_DEST, SyncState.MISSING_SOURCE, SyncState.MODIFIED_SOURCE,
+    ("Problems", {SyncState.NO_TRANSCRIPT, SyncState.MISSING_DEST, SyncState.MISSING_SOURCE, SyncState.MODIFIED_SOURCE,
                   SyncState.AMBIGUOUS}),
 ]
 
@@ -65,6 +66,9 @@ class SessionModel(QStandardItemModel):
         ordered = sorted(groups.items(), key=lambda kv: -max(x.updated_ms for x in kv[1]))
         for project, members in ordered:
             head = QStandardItem(project_name(project))
+            font = head.font()
+            font.setBold(True)
+            head.setFont(font)
             head.setData(project, GROUP_ROLE)
             head.setData(project, Qt.ToolTipRole)
             head.setData(max(m.updated_ms for m in members), SORT_ROLE)
@@ -82,6 +86,7 @@ class SessionModel(QStandardItemModel):
 
     def _row(self, s: Session) -> list[QStandardItem]:
         title = QStandardItem(s.title or s.short_id)
+        title.setAccessibleText(f"{s.title or s.short_id}, {s.provider.label}, {s.state.label}")
         title.setData(s, SESSION_ROLE)
         title.setData(s.title.casefold(), SORT_ROLE)
         tip = f"{s.title}\n{s.provider.label} {s.session_id}\n{s.cwd}"
@@ -172,22 +177,23 @@ class PillDelegate(QStyledItemDelegate):
         if rect.right() > option.rect.right() - 2:
             rect.setRight(option.rect.right() - 2)
         fill = QColor(color)
-        fill.setAlpha(36)
+        fill.setAlpha(22)
         painter.setPen(QPen(Qt.NoPen))
         painter.setBrush(fill)
-        painter.drawRoundedRect(rect, 10, 10)
+        painter.drawRoundedRect(rect, 5, 5)
         painter.setPen(color)
         painter.drawText(rect, Qt.AlignCenter, metrics.elidedText(text, Qt.ElideRight, rect.width() - 10))
         painter.restore()
 
     def sizeHint(self, option, index) -> QSize:
         size = super().sizeHint(option, index)
-        return QSize(size.width(), max(size.height(), 30))
+        return QSize(size.width(), max(size.height(), 36))
 
 
 class SessionTree(QTreeView):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAccessibleName("Conversations grouped by project")
         self.model_ = SessionModel(self)
         self.proxy = SessionFilter(self)
         self.proxy.setSourceModel(self.model_)
@@ -204,10 +210,16 @@ class SessionTree(QTreeView):
         header = self.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(COL_TITLE, QHeaderView.Stretch)
-        for col, width in ((COL_AGENT, 70), (COL_STATUS, 160), (COL_ACTIVITY, 88), (COL_TURNS, 50)):
+        for col, width in ((COL_AGENT, 108), (COL_STATUS, 158), (COL_ACTIVITY, 104), (COL_TURNS, 58)):
             header.setSectionResizeMode(col, QHeaderView.Fixed)
             header.resizeSection(col, width)
         self.sortByColumn(COL_ACTIVITY, Qt.DescendingOrder)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        width = self.viewport().width()
+        for col, threshold in ((COL_TURNS, 720), (COL_ACTIVITY, 630), (COL_STATUS, 510)):
+            self.setColumnHidden(col, width < threshold)
 
     def populate(self, sessions: list[Session]) -> None:
         current = self.current_session()
@@ -219,6 +231,8 @@ class SessionTree(QTreeView):
         self._restore_groups(expanded, first_load)
         if current is not None:
             self.select(current.key)
+        elif first_load and self.proxy.rowCount():
+            self.setCurrentIndex(self.proxy.index(0, 0, self.proxy.index(0, 0)))
         self.setUpdatesEnabled(True)
 
     def _span_groups(self) -> None:
@@ -240,9 +254,13 @@ class SessionTree(QTreeView):
                 self.expand(index)
 
     def apply_filter(self, **values) -> None:
+        if all(getattr(self.proxy, key) == value for key, value in values.items()):
+            return
         self.proxy.set(**values)
         self._span_groups()
         self.expandAll()
+        if not self.current_session() and self.proxy.rowCount():
+            self.setCurrentIndex(self.proxy.index(0, 0, self.proxy.index(0, 0)))
 
     def current_session(self) -> Session | None:
         index = self.currentIndex()

@@ -261,7 +261,7 @@ class Discovery:
             return []
         out = []
         for slug in root.iterdir():
-            if not slug.is_dir() or slug == self.roots.handoff_project:
+            if not slug.is_dir() or slug in (self.roots.handoff_project, self.roots.antigravity_stage):
                 continue
             for entry in slug.iterdir():
                 if entry.is_file() and _UUID_JSONL.match(entry.name):
@@ -270,7 +270,7 @@ class Discovery:
 
     def claude_scan(self, path: Path) -> dict:
         size, mtime = scan.file_state(path)
-        kind = f"claude-{scan.SCANNER_VERSION}"
+        kind = f"claude-{scan.CLAUDE_SCANNER_VERSION}"
         cached = self.store.cached_scan(str(path), kind, size, mtime)
         if cached:
             return cached
@@ -306,6 +306,8 @@ class Discovery:
                 size_bytes=st.st_size, source=info["entrypoint"], model=info["model"],
                 human_turns=info["human"], native_after_import=info["native_after_mark"],
                 fingerprint=info["fingerprint"], imported=bool(prov.get("codexThreadId")),
+                internal=bool(info["subprocess"] and not info["explicit_user"]
+                              and not info["custom_title"] and not prov),
                 forked_from=(info.get("first_session_id")
                              if info.get("first_session_id") not in ("", path.stem) else ""),
                 active=active, active_reason="running in Claude Code" if active else "",

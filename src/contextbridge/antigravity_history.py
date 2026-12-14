@@ -6,7 +6,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, replace
 from itertools import groupby
 
-from . import context_note, converter, scan
+from . import antigravity, context_note, converter, scan
 from .history_summary import is_legacy_codex_reasoning
 from .text_cleanup import clean_user_text
 from .models import Provider, Session
@@ -103,6 +103,35 @@ def _claude(source: Session):
                     text = converter.human_text({**record, "message": {**msg, "content": list(group)}})
                     if text:
                         yield Entry("user", text, timestamp=timestamp)
+
+
+def from_desktop(source: Session) -> tuple[Entry, ...]:
+    """One visible turn per entry. Tool logs and thinking never become chat text."""
+    out = []
+    for role, body, stamp in antigravity.visible_steps(source.path):
+        if role == "user":
+            body = clean_user_text(body)
+        if body.strip():
+            out.append(Entry(role, body, timestamp=stamp))
+    return tuple(out)
+
+
+def as_transcript(history: tuple[Entry, ...], cwd: str, version: str, title: str) -> tuple[str, list[str]]:
+    """Use the same validated message chain for Claude Code and Codex's native importer."""
+    conv = converter.Converter({}, "faithful", False, version, cwd)
+    for entry in history:
+        if entry.kind == "user":
+            conv.emit_user(entry.text, entry.timestamp)
+        elif entry.kind == "assistant":
+            conv.emit_assistant([{"type": "text", "text": entry.text}], entry.timestamp)
+        else:
+            raise ValueError("Unexpected record in the Antigravity conversation.")
+    errors = converter.validate(conv.out)
+    if errors:
+        raise ValueError(f"Invalid conversation structure: {errors[:3]}")
+    lines = [_json(record) for record in conv.out]
+    lines.append(_json({"type": "custom-title", "customTitle": title, "sessionId": conv.session_id}))
+    return conv.session_id, lines
 
 
 def read(source: Session) -> tuple[Entry, ...]:

@@ -24,6 +24,8 @@ class Provider(str, Enum):
 
 class SyncState(str, Enum):
     NOT_TRANSFERRED = "not_transferred"
+    COPIED = "copied"
+    NO_TRANSCRIPT = "no_transcript"
     UNCHANGED = "unchanged"
     SOURCE_ADVANCED = "source_advanced"
     DEST_ADVANCED = "destination_advanced"
@@ -46,10 +48,12 @@ class SyncState(str, Enum):
 
 STATE_LABELS = {
     SyncState.NOT_TRANSFERRED: "Not transferred",
-    SyncState.UNCHANGED: "Imported, unchanged",
-    SyncState.SOURCE_ADVANCED: "Source advanced",
-    SyncState.DEST_ADVANCED: "Destination advanced",
-    SyncState.BOTH_ADVANCED: "Both advanced",
+    SyncState.COPIED: "Copy sent",
+    SyncState.NO_TRANSCRIPT: "No transcript",
+    SyncState.UNCHANGED: "Up to date",
+    SyncState.SOURCE_ADVANCED: "New work here",
+    SyncState.DEST_ADVANCED: "New work elsewhere",
+    SyncState.BOTH_ADVANCED: "Both changed",
     SyncState.MISSING_DEST: "Destination missing",
     SyncState.MISSING_SOURCE: "Source missing",
     SyncState.MODIFIED_SOURCE: "Source modified",
@@ -58,6 +62,8 @@ STATE_LABELS = {
 }
 STATE_SEVERITY = {
     SyncState.NOT_TRANSFERRED: "info",
+    SyncState.COPIED: "ok",
+    SyncState.NO_TRANSCRIPT: "warn",
     SyncState.UNCHANGED: "ok",
     SyncState.SOURCE_ADVANCED: "action",
     SyncState.DEST_ADVANCED: "info",
@@ -105,6 +111,7 @@ class Session:
     # Sync view relative to the other provider; see lineage.Reconciler.
     state: SyncState = SyncState.NOT_TRANSFERRED
     state_detail: str = ""
+    peer_key: tuple[str, str] | None = None
     conversation_id: str = ""
     warnings: list[str] = field(default_factory=list)
     duplicate_note: str = ""

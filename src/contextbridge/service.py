@@ -92,7 +92,23 @@ class ContextBridge:
             projects: dict[str, str] = {}
             for s in gravity_all:
                 s.project = project_root(s.cwd, projects)
-                s.state_detail = "Prepare a context draft for Codex or Claude."
+                s.state_detail = "Send a copy to Codex or Claude. Each transfer creates a new conversation."
+                if s.path:
+                    try:
+                        size, stamp = scan.file_state(s.path)
+                        info = self.store.cached_scan(str(s.path), "antigravity-1", size, stamp)
+                        if info is None:
+                            count = sum(1 for role, text in antigravity.transcript(s.path)
+                                        if role == "user" and text.strip())
+                            info = {"human": count}
+                            self.store.put_scan(str(s.path), "antigravity-1", size, stamp, info)
+                        s.human_turns = info["human"]
+                    except OSError as err:
+                        s.warnings.append(f"Could not read this transcript. {err}")
+                        s.path = None
+                if not s.path or not s.human_turns:
+                    s.state = SyncState.NO_TRANSCRIPT
+                    s.state_detail = "Open this conversation in Antigravity, then refresh to check for a transcript."
             self.discovery.mark_recent(codex + claude + gravity_all)
             everything = codex_all + claude + gravity_all
             by_key = {s.key: s for s in everything}
@@ -105,6 +121,19 @@ class ContextBridge:
             self.lineage.reconcile(everything)
             self._resolve_assisted()
             self._mark_provenance(by_key)
+            transfers = self.store.transfers()
+            for row in transfers:
+                if row["status"] != "native_imported":
+                    continue
+                src = by_key.get((row["src_provider"], row["src_id"]))
+                dst = by_key.get((row["dst_provider"], row["dst_id"]))
+                if src and src.provider is Provider.ANTIGRAVITY and src.state is SyncState.NOT_TRANSFERRED:
+                    src.state = SyncState.COPIED
+                    src.state_detail = (f"Last copied to {Provider(row['dst_provider']).label}. "
+                                        "Sending again creates a separate conversation.")
+                if dst:
+                    dst.imported = True
+                    dst.origin_provider = Provider(row["src_provider"])
             for s in claude:
                 self._mark_internal_copy(s, by_key)
             sessions = codex + claude
@@ -130,7 +159,7 @@ class ContextBridge:
             shown = [s for s in everything if include_internal or not s.internal]
             snapshot = Snapshot(sessions=sorted(shown, key=lambda s: s.updated_ms, reverse=True),
                                 by_key=by_key, links=self.store.links(), duplicates=duplicates,
-                                transfers=self.store.transfers(), archived=self.store.archives(),
+                                transfers=transfers, archived=self.store.archives(),
                                 problems=problems)
             self.snapshot = snapshot
         return snapshot
@@ -176,6 +205,7 @@ class ContextBridge:
             s.state_detail = f"Could not compare checkpoints: {err}"
             return
         s.state = a.state
+        s.peer_key = a.peer_key
         s.state_detail = a.detail
 
     def _resolve_assisted(self) -> None:

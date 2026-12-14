@@ -23,7 +23,8 @@ STRATEGY_TEXT = {"new_session": "New session", "append": "Append new turns", "me
                  "continuation": "Separate continuation", "native_import": "Codex importer",
                  "native_refresh": "Codex importer update", "delta_import": "Handoff (new work only)",
                  "delta_full": "Whole session", "delta_refresh": "Handoff update",
-                 "context_note": "Context draft", "native_antigravity": "Antigravity import"}
+                 "context_note": "Context draft", "native_antigravity": "Antigravity import",
+                 "from_antigravity": "Antigravity copy"}
 KIND_TEXT = {"circular_copy": "Circular re-import", "repeat_import": "Imported twice",
              "content_overlap": "Same opening turns", "internal_import": "Import of an internal agent"}
 
@@ -46,16 +47,20 @@ class ManagePage(QWidget):
         transfers = QWidget()
         box = QVBoxLayout(transfers)
         box.setContentsMargins(0, 8, 0, 0)
-        self.transfer_table = table(["When", "Status", "From", "To", "Type", "Detail"], 5)
+        self.transfer_table = table(["When", "Status", "From", "To", "Type", "Conversation or error"], 5)
+        self.transfer_table.setAccessibleName("Transfer history")
         box.addWidget(self.transfer_table, 1)
         row = QHBoxLayout()
         self.open_report = QPushButton("Open report")
         self.open_report.clicked.connect(self._open_report)
-        self.review_draft_button = QPushButton("Review fresh draft")
+        self.review_draft_button = QPushButton("Review import")
         self.review_draft_button.setEnabled(False)
+        self.view_destination = QPushButton("View conversation")
+        self.view_destination.clicked.connect(self._view_destination)
         self.review_draft_button.clicked.connect(self._review_draft)
         row.addStretch(1)
         row.addWidget(self.review_draft_button)
+        row.addWidget(self.view_destination)
         row.addWidget(self.open_report)
         box.addLayout(row)
         self.tabs.addTab(transfers, "Transfers")
@@ -134,18 +139,24 @@ class ManagePage(QWidget):
         self.transfer_table.setRowCount(len(rows))
         for i, t in enumerate(rows):
             status = t["status"]
-            color = {"committed": c.ok, "failed": c.danger, "interrupted": c.danger,
+            color = {"committed": c.ok, "native_imported": c.ok, "failed": c.danger, "interrupted": c.danger,
                      "assisted_pending": c.warn}.get(status, c.muted)
             self.transfer_table.setItem(i, 0, cell((t["started_at"] or "")[:16].replace("T", " "), data=t))
             self.transfer_table.setItem(i, 1, cell(STATUS_TEXT.get(status, status), color))
-            self.transfer_table.setItem(i, 2, cell(f"{t['src_provider'].title()} {t['src_id'][:13]}",
+            self.transfer_table.setItem(i, 2, cell(t["src_provider"].title(),
                                                    provider_color(t["src_provider"]), t["src_id"]))
             dst = t.get("dst_id") or ""
-            self.transfer_table.setItem(i, 3, cell(f"{t['dst_provider'].title()} {dst[:13]}".strip(),
+            self.transfer_table.setItem(i, 3, cell(t["dst_provider"].title(),
                                                    provider_color(t["dst_provider"]), dst))
             self.transfer_table.setItem(i, 4, cell(STRATEGY_TEXT.get(t["strategy"], t["strategy"])))
-            self.transfer_table.setItem(i, 5, cell((t.get("error") or "").split("\n")[0],
-                                                   c.danger if t.get("error") else None, t.get("error") or ""))
+            src = self.snapshot.by_key.get((t["src_provider"], t["src_id"]))
+            dest = self.snapshot.by_key.get((t["dst_provider"], dst))
+            title = src.title if src else dest.title if dest else t["src_id"]
+            message = t.get("error") or title
+            self.transfer_table.setItem(i, 5, cell(message.split("\n")[0],
+                                                   c.danger if t.get("error") else None, message))
+        if rows and self.transfer_table.currentRow() < 0:
+            self.transfer_table.selectRow(0)
         self._transfer_selected()
 
     def _fill_duplicates(self, rows: list[DuplicateCandidate]) -> None:
@@ -236,10 +247,17 @@ class ManagePage(QWidget):
     def _transfer_selected(self) -> None:
         transfer = self._selected_transfer()
         source = self._draft_source(transfer)
-        self.review_draft_button.setText("Review native import" if
-                                        transfer.get("dst_provider") == Provider.ANTIGRAVITY.value
-                                        else "Review fresh draft")
+        key = transfer.get("dst_provider"), transfer.get("dst_id")
+        self.view_destination.setEnabled(key in self.snapshot.by_key)
+        self.open_report.setEnabled(bool(transfer.get("report_path")))
+        self.review_draft_button.setVisible(source is not None)
         self.review_draft_button.setEnabled(source is not None and source.path is not None)
+
+    def _view_destination(self) -> None:
+        transfer = self._selected_transfer()
+        key = transfer.get("dst_provider"), transfer.get("dst_id")
+        if key in self.snapshot.by_key:
+            self.show_session.emit(key)
 
     def _review_draft(self) -> None:
         transfer = self._selected_transfer()

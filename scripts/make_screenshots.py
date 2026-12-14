@@ -1,5 +1,8 @@
 """Regenerate docs/screenshots from synthetic sessions. Real titles never reach the repo."""
+import json
 import os
+import sqlite3
+from dataclasses import replace
 import sys
 from pathlib import Path
 
@@ -67,19 +70,42 @@ def main() -> None:
     box.claude_turn(other, "Add a rollback path", "Added.")
     _ = native
 
+    home = box.root / "antigravity"
+    ag_id = "318a1e2c-32a3-49d1-a63c-ff1516d5482b"
+    log = home / "brain" / ag_id / ".system_generated" / "logs" / "transcript_full.jsonl"
+    log.parent.mkdir(parents=True)
+    messages = [
+        ("user", "Can we show progress while frames are rendering?"),
+        ("assistant", "The queue already tracks completed frames. I can use that count for the progress bar."),
+        ("user", "Yes, and keep the controls responsive during export."),
+        ("assistant", "The worker now reports progress every 100 ms. I added a test for cancelling an export."),
+    ]
+    log.write_bytes(b"".join((json.dumps({"type": "USER_INPUT" if role == "user" else "PLANNER_RESPONSE",
+                                          "source": "USER_EXPLICIT" if role == "user" else "MODEL",
+                                          "content": text}) + "\n").encode() for role, text in messages))
+    db = sqlite3.connect(home / "conversation_summaries.db")
+    with db:
+        db.execute("CREATE TABLE conversation_summaries (conversation_id, title, workspace_uris, "
+                   "last_modified_time, parent_conversation_id, nesting_depth, not_fully_idle)")
+        db.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?, '', '', 0, 0)",
+                   (ag_id, "Show progress during export", json.dumps([box.project.as_uri()])))
+    db.close()
+    app.roots = replace(app.roots, antigravity_home=home)
     win = MainWindow(app)
     win.show()
     pump(lambda: not win._refreshing and win.snapshot.sessions)
-    win.tree.select(("claude", claude_id))
-    pump(lambda: win.details.session is not None)
-    win.details.tabs.setCurrentIndex(1)
-    QTest.qWait(200)
+    win.tree.select(("antigravity", ag_id))
+    pump(lambda: "100 ms" in win.details.preview.toPlainText())
     win.grab().save(str(OUT / "sessions.png"))
 
-    dialog = HandoffDialog(app, app.session("codex", origin), Provider.CLAUDE, win)
+    dialog = HandoffDialog(app, app.session("antigravity", ag_id), Provider.CLAUDE, win)
+    dialog.show()
+    pump(lambda: dialog.plan is not None and not dialog._busy)
+    dialog.folder.setText("Project folder   C:/Projects/Renderer")
+    dialog.grab().save(str(OUT / "antigravity.png"))
+    dialog.close()
     box.codex_turn(origin, "Add frame pacing", "Added frame pacing.", tool=True)
     app.refresh()
-    dialog.close()
     dialog = HandoffDialog(app, app.session("codex", both), Provider.CLAUDE, win)
     dialog.show()
     pump(lambda: dialog.plan is not None and not dialog._busy)
@@ -88,7 +114,7 @@ def main() -> None:
     dialog = HandoffDialog(app, app.session("codex", origin), Provider.CLAUDE, win)
     dialog.show()
     pump(lambda: dialog.plan is not None and not dialog._busy)
-    QTest.mouseClick(dialog.next_button, Qt.LeftButton)
+    QTest.mouseClick(dialog.customize, Qt.LeftButton)
     pump(lambda: dialog.pages.currentIndex() == 1)
     dialog.grab().save(str(OUT / "context.png"))
     dialog.close()

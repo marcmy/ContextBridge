@@ -72,6 +72,11 @@ class Roots:
         transcripts wait here during an import. It is hidden from the browser."""
         return self.claude_projects / "contextbridge-handoffs"
 
+    @property
+    def antigravity_stage(self) -> Path:
+        """Temporary input to Codex's importer. Never a real Claude session."""
+        return self.claude_projects / "contextbridge-antigravity"
+
     # -- ContextBridge -------------------------------------------------------------
     @property
     def db_path(self) -> Path:

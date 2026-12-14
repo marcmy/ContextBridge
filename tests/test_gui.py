@@ -52,7 +52,10 @@ class GuiCase(SandboxCase):
 
     def settings_guard(self):
         from PySide6.QtCore import QSettings
-        QSettings("ContextBridge", "ContextBridge").clear()
+        # Never clear or change the user's real desktop preferences in the test suite.
+        file = str(self.box.root / "gui.ini")
+        self.enterContext(patch("contextbridge.ui.handoff_dialog.QSettings",
+                                side_effect=lambda *_: QSettings(file, QSettings.IniFormat)))
 
     def window(self) -> MainWindow:
         win = MainWindow(self.app)
@@ -103,6 +106,18 @@ class TestMainWindow(GuiCase):
         pump(lambda: "Checking" not in win.details.workspace_notes.text())
         self.assertTrue(win.details.workspace_notes.text())
 
+    def test_preview_equal_targets_and_clear_search(self):
+        win = self.window()
+        win.tree.select(("codex", self.thread))
+        pump(lambda: "Refactor the renderer" in win.details.preview.toPlainText())
+        self.assertEqual(win.details.send.property("role"), win.details.send_extra.property("role"))
+        win.search.setText("nothing matches this")
+        self.assertTrue(win.empty_hint.isVisibleTo(win))
+        self.assertIsNone(win.details.session)
+        win.reset.click()
+        self.assertEqual(win.tree.visible_count(), 2)
+        self.assertFalse(win.empty_hint.isVisibleTo(win))
+
     def test_internal_agents_toggle(self):
         self.box.codex_rollout(source={"subagent": {"other": "guardian"}})
         win = self.window()
@@ -128,9 +143,7 @@ class TestHandoffDialog(GuiCase):
         return dialog
 
     def click_through(self, dialog) -> None:
-        QTest.mouseClick(dialog.next_button, Qt.LeftButton)     # to Context
-        pump(lambda: dialog.pages.currentIndex() == 1)
-        QTest.mouseClick(dialog.next_button, Qt.LeftButton)     # to Confirm
+        QTest.mouseClick(dialog.next_button, Qt.LeftButton)     # defaults go straight to Confirm
         pump(lambda: dialog.pages.currentIndex() == 2)
         self.assertEqual(dialog.next_button.text(), "Start transfer")
         QTest.mouseClick(dialog.next_button, Qt.LeftButton)
@@ -156,8 +169,6 @@ class TestHandoffDialog(GuiCase):
         self.box.codex_turn(thread, "Inspect the renderer", "Found the render loop", tool=True)
         dialog = self.dialog(self.get(CODEX, thread), Provider.ANTIGRAVITY)
         QTest.mouseClick(dialog.next_button, Qt.LeftButton)
-        self.assertEqual(dialog.pages.currentIndex(), 1)
-        QTest.mouseClick(dialog.next_button, Qt.LeftButton)
         self.assertEqual(dialog.pages.currentIndex(), 2)
         self.assertEqual(dialog.next_button.text(), "Start transfer")
         self.assertIn("Inspect the renderer", dialog.confirm_text.toPlainText())
@@ -176,6 +187,41 @@ class TestHandoffDialog(GuiCase):
             QTest.mouseClick(dialog.open_destination, Qt.LeftButton)
         launch.assert_called_once_with()
 
+    def test_send_from_antigravity_or_choose_a_draft(self):
+        from contextbridge.models import Session
+        path = self.box.root / "ag.jsonl"
+        path.write_text('{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Hello"}\n'
+                        '{"type":"PLANNER_RESPONSE","source":"MODEL","content":"World"}\n', encoding="utf-8")
+        source = Session(Provider.ANTIGRAVITY, "test-session", title="Test", path=path)
+        dialog = self.dialog(source, CLAUDE)
+        self.assertEqual(dialog.plan.strategy, "from_antigravity")
+        self.assertTrue(dialog.desktop.isVisibleTo(dialog))
+        self.assertFalse(dialog.customize.isVisibleTo(dialog))
+        with patch("contextbridge.ui.handoff_dialog.QFileDialog.getExistingDirectory",
+                   return_value=str(self.box.project)):
+            dialog.change_folder.click()
+        pump(lambda: not dialog._busy)
+        self.assertEqual(dialog.plan.dest_cwd, str(self.box.project))
+        self.click_through(dialog)
+        self.assertEqual(dialog.report.status, "native_imported")
+        self.assertTrue(dialog.copy_resume.isVisibleTo(dialog))
+        self.assertEqual(self.box.claude_humans(dialog.report.dest_id), ["Hello"])
+        with patch("contextbridge.ui.handoff_dialog.open_in_terminal") as terminal:
+            dialog.open_destination.click()
+            terminal.assert_called_once_with(CLAUDE, dialog.report.dest_id, str(self.box.project))
+        draft = self.dialog(source, CODEX)
+        radio = next(r for r in draft.strategy_group.buttons() if r.property("strategy") == "context_note")
+        radio.click()
+        pump(lambda: not draft._busy)
+        self.assertFalse(draft.folder_row.isVisibleTo(draft))
+        self.assertTrue(draft.customize.isVisibleTo(draft))
+        draft.next_button.click()
+        self.assertEqual(draft.next_button.text(), "Save draft")
+        draft.next_button.click()
+        pump(lambda: draft.report is not None)
+        self.assertEqual(draft.report.status, "draft_ready")
+        self.assertFalse(draft.open_destination.isVisibleTo(draft))
+
     def test_claude_to_codex_through_the_dialog(self):
         sid = self.box.claude_session(("Write the installer", "done"))
         dialog = self.dialog(self.get("claude", sid), CODEX)
@@ -192,6 +238,8 @@ class TestHandoffDialog(GuiCase):
         dialog = self.dialog(self.get("codex", thread), CLAUDE)
         self.assertEqual(dialog.plan.strategy, "none")
         self.assertFalse(dialog.next_button.isEnabled())
+        self.assertNotIn("none", [r.property("strategy") for r in dialog.findChildren(QRadioButton)])
+        self.assertNotIn("none", [option.key for option in dialog.plan.strategies])
 
     def test_both_advanced_recommends_a_continuation(self):
         thread = self.box.codex_rollout()
@@ -215,6 +263,8 @@ class TestHandoffDialog(GuiCase):
         for i in range(30):
             self.box.codex_turn(thread, f"large request {i}", "y" * 4000, tool=True)
         dialog = self.dialog(self.get("codex", thread), CLAUDE)
+        QTest.mouseClick(dialog.customize, Qt.LeftButton)
+        self.assertEqual(dialog.pages.currentIndex(), 1)
         first = dialog.plan.estimated_after
         index = dialog.budget.findData(-1)
         dialog.budget_custom.setValue(20000)

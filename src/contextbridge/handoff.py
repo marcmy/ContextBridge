@@ -64,6 +64,7 @@ class HandoffOptions:
     group_scratch: bool = True
     include_banner: bool = True
     register_desktop: bool = False
+    destination_cwd: str = ""  # Optional project for a copy from Antigravity.
 
     def validate(self) -> None:
         if self.context_budget is not None and self.context_budget < 5000:
@@ -119,6 +120,7 @@ class HandoffPlan:
     dest_id: str = ""
     dest_path: str = ""
     dest_title: str = ""
+    dest_cwd: str = ""
     # Dry-run numbers.
     stats: dict = field(default_factory=dict)
     budget: dict | None = None
@@ -210,7 +212,7 @@ class HandoffEngine:
         if source.provider is target:
             raise HandoffError(f"This session is already in {target.label}.")
         if ANTIGRAVITY in (source.provider, target):
-            return self._plan_context_note(source, target, options, strategy)
+            return self._plan_antigravity(source, target, options, strategy)
         options.validate()
         if source.provider is CODEX:
             source = self.discovery.codex_source_for_preview(source)
@@ -245,64 +247,81 @@ class HandoffEngine:
                 plan.blocked = f"This conversation cannot be converted: {err}"
         return plan
 
-    def _plan_context_note(self, source: Session, target: Provider, options: HandoffOptions,
-                           strategy: str | None) -> HandoffPlan:
-        native = target is ANTIGRAVITY
-        key = "native_antigravity" if native else "context_note"
-        if strategy not in (None, key):
-            raise HandoffError(f"This Antigravity handoff uses the {key} transfer type.")
-        options = replace(options, summary_mode="off", summary_authorized=False, register_desktop=False)
-        if native:
-            options = replace(options, context_budget=None)
+    def _plan_antigravity(self, source: Session, target: Provider, options: HandoffOptions,
+                          strategy: str | None) -> HandoffPlan:
+        inbound = target is ANTIGRAVITY
+        if inbound:
+            choices = [StrategyOption("native_antigravity", "Create an Antigravity conversation",
+                                      "Quit Antigravity Desktop before importing. Reopen it to see the new chat.",
+                                      recommended=True)]
+        else:
+            choices = [
+                StrategyOption("from_antigravity", f"Create a new {target.label} conversation",
+                               "Copy all visible messages with their original roles. "
+                               "Tool logs, reasoning and attachments stay in Antigravity.", recommended=True),
+                StrategyOption("context_note", "Save a text draft instead",
+                               "Save a shorter transcript locally to paste yourself."),
+            ]
+        key = strategy or choices[0].key
+        if key not in {option.key for option in choices}:
+            raise HandoffError("That transfer type is unavailable for this Antigravity conversation.")
+        draft = key == "context_note"
+        options = replace(options, summary_mode="off", summary_authorized=False,
+                          context_budget=options.context_budget if draft else None,
+                          register_desktop=target is CLAUDE and not draft and options.register_desktop)
         options.validate()
         if source.provider is CODEX:
             source = self.discovery.codex_source_for_preview(source)
-        detail = ("Import into a new Antigravity Desktop conversation."
-                  if native else "Ready to prepare a context draft.")
-        assessment = Assessment(None, SyncState.NOT_TRANSFERRED, detail)
-        option = (StrategyOption(key, "Create a native Antigravity conversation",
-                                 "Quit Antigravity Desktop before importing, then reopen it "
-                                 "to continue the conversation from the sidebar.", recommended=True)
-                  if native else StrategyOption(key, "Prepare context for a new conversation",
-                                                "Review the visible messages, then paste the draft "
-                                                "in the destination.", recommended=True))
-        plan = HandoffPlan(source, target, assessment, [option], option.key, options)
+        previous = any((row["src_provider"], row["src_id"]) == source.key
+                       and row["dst_provider"] == target.value and row["status"] == "native_imported"
+                       for row in self.store.transfers())
+        detail = (f"A copy was already sent to {target.label}. Sending again creates a separate conversation."
+                  if previous else f"Existing conversations in {target.label} will stay intact.")
+        assessment = Assessment(None, SyncState.COPIED if previous else SyncState.NOT_TRANSFERRED, detail)
+        plan = HandoffPlan(source, target, assessment, choices, key, options)
         self._workspace_report(plan, {})
         self._safety_checks(plan, {})
-        if native and not plan.blocked:
+        if inbound and not plan.blocked:
             plan.blocked = antigravity_import.unavailable(self.roots.antigravity_home)
-        if plan.can_execute:
-            try:
-                plan.source_state = scan.file_state(source.path)
-                if native:
-                    history = antigravity_history.read(source)
-                    if not any(entry.kind == "user" for entry in history):
-                        raise ValueError("The source needs at least one visible user message.")
-                else:
-                    draft = context_note.build(source, options.context_budget)
-            except (OSError, ValueError, RuntimeError, EOFError) as err:
-                plan.blocked = f"Could not prepare the conversation: {err}"
+        if not plan.can_execute:
+            return plan
+        try:
+            plan.source_state = scan.file_state(source.path)
+            if draft:
+                note = context_note.build(source, options.context_budget)
+                plan.context_note = note.text
+                plan.budget = note.budget
+                plan.new_human, plan.new_assistant = note.human, note.assistant
+                plan.estimated_before, plan.estimated_after = note.budget["before"], note.budget["after"]
+                return plan
+
+            history = (antigravity_history.read(source) if inbound
+                       else antigravity_history.from_desktop(source))
+            prompt = next((entry.text for entry in history if entry.kind == "user"), "")
+            if not prompt:
+                raise ValueError("The source needs at least one visible user message.")
+            plan.native_history = history
+            title = "" if source.title == "Untitled Antigravity conversation" else source.title
+            plan.dest_title = text_cleanup.conversation_title(title, prompt)
+            plan.context_note = antigravity_history.preview(history)
+            plan.new_human = sum(entry.kind == "user" for entry in history)
+            plan.new_assistant = sum(entry.kind == "assistant" for entry in history)
+            ws = plan.workspace
+            if inbound:
+                project = antigravity_projects.select(
+                    self.roots.antigravity_home, source.cwd, ws.root, ws.branch, source_project=source.project)
+                destination = f"Create project {project.name}" if project.create else f"Open under {project.name}"
+                plan.workspace_notes.append(f"{destination} in Antigravity Desktop.")
+                plan.stats = {kind: sum(entry.kind == kind for entry in history)
+                              for kind in ("tool_call", "tool_result")}
             else:
-                if native:
-                    plan.native_history = history
-                    prompt = next(entry.text for entry in history if entry.kind == "user")
-                    plan.dest_title = text_cleanup.conversation_title(source.title, prompt)
-                    ws = plan.workspace
-                    project = antigravity_projects.select(
-                        self.roots.antigravity_home, source.cwd, ws.root, ws.branch,
-                        source_project=source.project)
-                    destination = f"Create project {project.name}" if project.create else f"Open under {project.name}"
-                    plan.workspace_notes.append(f"{destination} in Antigravity Desktop.")
-                    plan.context_note = antigravity_history.preview(history)
-                    plan.new_human = sum(entry.kind == "user" for entry in history)
-                    plan.new_assistant = sum(entry.kind == "assistant" for entry in history)
-                    plan.stats = {kind: sum(entry.kind == kind for entry in history)
-                                  for kind in ("tool_call", "tool_result")}
-                else:
-                    plan.context_note = draft.text
-                    plan.budget = draft.budget
-                    plan.new_human, plan.new_assistant = draft.human, draft.assistant
-                    plan.estimated_before, plan.estimated_after = draft.budget["before"], draft.budget["after"]
+                plan.dest_cwd = options.destination_cwd or (source.cwd if ws.exists else str(Path.home()))
+                if not Path(plan.dest_cwd).is_absolute() or not Path(plan.dest_cwd).is_dir():
+                    raise ValueError("Choose an existing destination folder.")
+                plan.workspace_notes.append(f"Destination folder: {plan.dest_cwd}")
+                plan.estimated_before = plan.estimated_after = (len(plan.context_note.encode("utf-8")) + 1) // 2
+        except (OSError, ValueError, RuntimeError, EOFError) as err:
+            plan.blocked = f"Could not prepare the conversation: {err}"
         return plan
 
     def _codex_strategies(self, s: Session, a: Assessment, sessions: dict) -> list[StrategyOption]:
@@ -310,24 +329,21 @@ class HandoffEngine:
         peer = sessions.get(a.peer_key) if a.peer_key else None
         new = StrategyOption("new_session", "Create a new Claude session",
                              "Convert this thread into a new Claude session with bounded context.")
-        cont = StrategyOption("continuation", "Create a separate continuation session",
-                              "A new Claude session that records its relationship to the existing "
-                              "one. The existing session is not modified.")
-        none = StrategyOption("none", "Don't transfer", "Nothing is written.")
+        cont = StrategyOption("continuation", "Continue in a separate Claude conversation",
+                              "Keep the existing Claude conversation and create a new one from this thread.")
         if state is SyncState.NOT_TRANSFERRED or state is SyncState.MISSING_DEST:
             new.recommended = True
-            return [new, none]
+            return [new]
         if state is SyncState.UNCHANGED:
-            none.recommended = True
             new.label = "Create another copy anyway"
             new.caution = "This duplicates a conversation Claude already has."
-            return [none, new]
+            return [new]
         if state is SyncState.SOURCE_ADVANCED:
             append = StrategyOption(
                 "append", "Append the new work to the Claude session",
                 f"Adds only the turns after the last checkpoint to {a.peer_key[1][:8]}, "
                 "after a backup. Nothing already in it changes.", recommended=True)
-            options = [append, cont, none]
+            options = [append, cont]
             if peer is not None and self._replaceable(peer):
                 options.insert(1, StrategyOption(
                     "replace", "Rebuild the imported session in place",
@@ -336,9 +352,8 @@ class HandoffEngine:
                     caution="The previous copy moves to the backup folder."))
             return options
         if state is SyncState.DEST_ADVANCED:
-            none.recommended = True
             cont.caution = "Claude has newer work than this thread, and this thread has nothing new."
-            return [none, cont]
+            return [cont]
         append = StrategyOption("append", "Append to the Claude session", "", enabled=False,
                                 caution="Disabled: the histories have diverged or changed, and "
                                         "appending would merge them silently.")
@@ -347,16 +362,13 @@ class HandoffEngine:
             # Never recommended, so it only happens when someone picks it.
             merge = StrategyOption(
                 "merge", "Merge the new Codex turns into the Claude session",
-                f"Adds them to the end of {a.peer_key[1][:8]}, after Claude's own newer turns and "
-                "after a backup. Nothing already in it changes.",
-                caution="Claude will read both branches as one conversation, even where they "
-                        "disagree. Claude's turns still haven't reached Codex.")
-            return [cont, append, merge, none]
-        return [cont, append, none]
+                "Back up Claude’s conversation, then add the new Codex messages at the end.",
+                caution="Conflicting answers will appear together. Claude’s newer work stays in Claude.")
+            return [cont, append, merge]
+        return [cont, append]
 
     def _claude_strategies(self, s: Session, a: Assessment, sessions: dict) -> list[StrategyOption]:
         state = a.state
-        none = StrategyOption("none", "Don't transfer", "Nothing is written.")
         cont = StrategyOption(
             "delta_import", "Create a separate Codex continuation thread",
             "A new Codex thread with a handoff note and the Claude work since the last common "
@@ -369,13 +381,12 @@ class HandoffEngine:
                 "native_import", "Import with Codex's built-in importer",
                 "Runs Codex's importer on exactly this session. Codex stores tool activity as "
                 "text and does not keep tool results as structured data.", recommended=True)
-            return [native, none]
+            return [native]
         if state is SyncState.UNCHANGED:
-            none.recommended = True
-            return [none]
+            return []
         if state is SyncState.MISSING_DEST:
             full.recommended = True
-            return [full, none]
+            return [full]
         link = a.link
         if state is SyncState.SOURCE_ADVANCED:
             peer = sessions.get(a.peer_key)
@@ -387,7 +398,7 @@ class HandoffEngine:
                                     "importer can't add to it. A new thread gets a handoff note "
                                     "and only the Claude work since the last checkpoint.")
                 cont.recommended = True
-                return [cont, none]
+                return [cont]
             if link.delta_path:
                 refresh = StrategyOption(
                     "delta_refresh", "Update the existing Codex thread",
@@ -403,13 +414,12 @@ class HandoffEngine:
                 # Claude session imported from Codex: only send what Codex doesn't have.
                 cont.label = "Create a Codex continuation with the new Claude work"
                 cont.recommended = True
-                return [cont, none]
-            return [refresh, cont, none]
+                return [cont]
+            return [refresh, cont]
         if state is SyncState.DEST_ADVANCED:
-            none.recommended = True
             cont.enabled = False
             cont.caution = "This session has nothing new to send."
-            return [none, cont]
+            return [cont]
         if state is SyncState.BOTH_ADVANCED:
             cont.recommended = True
             update = StrategyOption(
@@ -420,7 +430,7 @@ class HandoffEngine:
         # Modified source or ambiguous lineage: positions can't be trusted.
         full.label = "Create a new Codex thread from the current session"
         full.caution = "Earlier checkpoints can't be trusted, so everything is included."
-        return [full, none]
+        return [full]
 
     def _replaceable(self, peer: Session) -> bool:
         if peer.path is None or peer.active or not peer.imported or peer.native_after_import:
@@ -436,6 +446,10 @@ class HandoffEngine:
         ws = inspect_workspace(source.cwd, source.git_branch)
         plan.workspace = ws
         plan.workspace_notes.extend(ws.notes)
+        if source.provider is ANTIGRAVITY:
+            if plan.strategy == "from_antigravity" and plan.options.destination_cwd:
+                plan.workspace_notes.extend(compare_workspaces(ws, plan.options.destination_cwd))
+            return
         dest_cwd = source.cwd
         if plan.assessment.peer_key:
             peer = sessions.get(plan.assessment.peer_key)
@@ -468,8 +482,7 @@ class HandoffEngine:
             except (OSError, RuntimeError, ValueError):
                 pass
         if source.recent and not source.active:
-            plan.warnings.append("The source changed moments ago. If it is still working, "
-                                 "that later work stays behind until the next handoff.")
+            plan.warnings.append("This conversation changed recently. Only the messages in this preview will transfer.")
         if source.provider is CLAUDE and source.path is not None:
             try:
                 if self.discovery.claude_scan(Path(source.path)).get("open_tool_use"):
@@ -804,6 +817,8 @@ class HandoffEngine:
 
     def _run_strategy(self, plan, sessions, say, cancel) -> _Outcome:
         strategy = plan.strategy
+        if strategy == "from_antigravity":
+            return self._run_from_antigravity(plan, say, cancel)
         if strategy == "native_antigravity":
             say("Creating and checking the local Antigravity conversation…")
             self._check_cancel(cancel)
@@ -840,6 +855,56 @@ class HandoffEngine:
             return self._run_delta(plan, sessions, say, cancel)
         raise HandoffError(f"Unknown transfer type: {strategy}")
 
+    def _run_from_antigravity(self, plan: HandoffPlan, say, cancel) -> _Outcome:
+        """Create a one-time copy, with no sync link to an intermediate file."""
+        say(f"Preparing the conversation for {plan.target.label}…")
+        cwd = plan.dest_cwd
+        if not Path(cwd).is_dir():
+            raise HandoffError("The destination folder is missing. Choose a different folder.")
+        version = self.version_probe() if plan.target is CLAUDE else "contextbridge"
+        sid, lines = antigravity_history.as_transcript(plan.native_history, cwd, version, plan.dest_title)
+        folder = (self.roots.claude_projects / converter.slug_for(cwd) if plan.target is CLAUDE
+                  else self.roots.antigravity_stage)
+        target = folder / f"{sid}.jsonl"
+        if target.exists():
+            raise HandoffError(f"Refusing to overwrite an existing transcript: {target}")
+        self._check_cancel(cancel)
+        converter.write_import(target, lines)
+        outcome = _Outcome(status="native_imported", title=plan.dest_title,
+                           new_human=plan.new_human, new_assistant=plan.new_assistant)
+        try:
+            problems = self._validate_written(target, 0, None)
+            if problems or target.read_bytes() != converter.jsonl_bytes(lines):
+                raise HandoffError(f"The saved conversation failed validation: {problems[:3]}")
+            if plan.target is CODEX:
+                self._check_cancel(cancel)
+                say("Importing the conversation into Codex…")
+                try:
+                    result = self.bridge_factory().import_claude_session(target, cwd, plan.dest_title)
+                except CodexUnavailable as err:
+                    raise HandoffError(f"Could not reach Codex. Check the Codex CLI or choose a text draft. {err}") from err
+                if result.status != "imported":
+                    raise HandoffError(f"Codex did not import the conversation: {result.message}")
+                rollout, _, checks, follow_up = self._verified_rollout(result, plan.new_human)
+                outcome.dest_id, outcome.dest_path = result.thread_id, str(rollout)
+                outcome.title = result.name or plan.dest_title
+                outcome.validation, outcome.follow_up = checks, follow_up
+                return outcome
+        except (OSError, ValueError, RuntimeError, HandoffError):
+            if plan.target is CLAUDE:
+                self._quarantine(target)
+            raise
+        finally:
+            if plan.target is CODEX:
+                target.unlink(missing_ok=True)
+
+        outcome.dest_id, outcome.dest_path = sid, str(target)
+        outcome.validation = ["Verified the saved messages and their parent chain in Claude Code."]
+        _, outcome.follow_up = self._register(plan, sid, cwd, plan.dest_title, plan.new_human)
+        if not outcome.follow_up:
+            outcome.follow_up.append("Open in Claude Code to continue the conversation.")
+        return outcome
+
     # -- Codex -> Claude -----------------------------------------------------------------
     def _run_new_claude(self, plan: HandoffPlan, say, cancel) -> _Outcome:
         s = plan.source.raw
@@ -859,7 +924,8 @@ class HandoffEngine:
         if problems:
             self._quarantine(target)
             raise HandoffError(f"The written transcript failed validation: {problems[:3]}")
-        card = self._register(plan, built, target)
+        card, follow_up = self._register(plan, built["conv"].session_id, built["cwd"],
+                                         built["title"], built["conv"].stats["user"])
         ledger = converter.load_ledger()
         ledger[s["id"]] = converter.ledger_entry(s, built, target, card, args)
         converter.save_ledger(ledger)
@@ -870,6 +936,7 @@ class HandoffEngine:
             dst_pos=(str(target), target.stat().st_size, _sha(target)),
             stats=dict(built["conv"].stats), budget=built["budget"], summary=built["summary"],
             new_human=built["conv"].stats["user"], new_assistant=built["conv"].stats["assistant"],
+            follow_up=follow_up,
             validation=["Transcript structure valid; every tool call has its result.",
                         "Parent chain unbroken across all records."], title=built["title"])
 
@@ -959,15 +1026,27 @@ class HandoffEngine:
             new_human=built["conv"].stats["user"], new_assistant=built["conv"].stats["assistant"],
             validation=["Rebuilt transcript structure valid."], title=built["title"])
 
-    def _register(self, plan: HandoffPlan, built: dict, target: Path):
+    def _register(self, plan: HandoffPlan, sid: str, cwd: str, title: str,
+                  turns: int) -> tuple[Path | None, list[str]]:
+        """The optional sidebar card must not turn a verified transcript into a failed import."""
         if not plan.options.register_desktop:
-            return None
-        s = plan.source.raw
-        return desktop_register.register(
-            built["conv"].session_id, built["cwd"], built["title"], created_ms=converter.ms_of(s["ts"]),
-            turns=built["conv"].stats["user"],
-            provenance={"source": converter.IMPORT_MARK, "codexThreadId": s["id"],
-                        "codexRollout": str(s["path"]), "importToolVersion": converter.TOOL_VERSION})
+            return None, []
+        created_ms = provenance = None
+        if plan.source.provider is CODEX:
+            source = plan.source.raw
+            created_ms = converter.ms_of(source["ts"])
+            provenance = {"source": converter.IMPORT_MARK, "codexThreadId": source["id"],
+                          "codexRollout": str(source["path"]), "importToolVersion": converter.TOOL_VERSION}
+        try:
+            card = desktop_register.register(sid, cwd, title, created_ms=created_ms,
+                                             turns=turns, provenance=provenance)
+        except (OSError, ValueError) as err:
+            log.warning("Could not register Claude Desktop conversation: %s", err)
+            return None, [f"Saved in Claude Code. Could not add a Claude Desktop sidebar entry. {err}"]
+        if card:
+            return card, ["Reopen Claude Desktop to see the new conversation."]
+        return None, ["Saved in Claude Code. No sidebar template was available for the active account. "
+                      "Start a conversation in Claude Desktop before your next import."]
 
     # -- Claude -> Codex -----------------------------------------------------------------
     def _run_native(self, plan: HandoffPlan, sessions: dict, say, cancel) -> _Outcome:
@@ -1094,6 +1173,18 @@ class HandoffEngine:
 
     def _codex_outcome(self, plan: HandoffPlan, result, built: dict, path: Path,
                        size_before: int, *, relation: str, delta_path: str) -> _Outcome:
+        newest, info, checks, follow_up = self._verified_rollout(result, built["stats"]["human"])
+        src_offset = built["end"]
+        return _Outcome(
+            dest_id=result.thread_id, dest_path=str(newest), relation=relation,
+            src_pos=(str(path), src_offset, scan.sha_prefix(path, src_offset)),
+            dst_pos=(str(newest), info["import_end"], None), delta_path=delta_path,
+            stats=built["stats"], new_human=built["stats"]["human"],
+            new_assistant=built["stats"]["assistant"], summary=built["summary"], validation=checks,
+            follow_up=follow_up, title=result.name or plan.source.title,
+            codex_name="" if result.name_note else result.name)
+
+    def _verified_rollout(self, result, expected: int):
         thread_id = result.thread_id
         if not thread_id:
             raise HandoffError("Codex finished the import without naming a thread.")
@@ -1108,7 +1199,6 @@ class HandoffEngine:
             raise HandoffError(f"Thread {thread_id} has no completed import marker, so the "
                                "transfer can't be verified. Check it in Codex before retrying.")
         checks.append("Codex recorded a completed import in the new thread's rollout.")
-        expected = built["stats"]["human"]
         if info["human"] < expected:
             raise HandoffError(f"Thread {thread_id} holds {info['human']} human turn(s), fewer "
                                f"than the {expected} transferred. Inspect it before retrying.")
@@ -1120,15 +1210,7 @@ class HandoffEngine:
             follow_up.append(result.name_note)
         elif result.name:
             checks.append(f'Codex names the thread "{result.name}".')
-        src_offset = built["end"]
-        return _Outcome(
-            dest_id=thread_id, dest_path=str(newest), relation=relation,
-            src_pos=(str(path), src_offset, scan.sha_prefix(path, src_offset)),
-            dst_pos=(str(newest), info["import_end"], None), delta_path=delta_path,
-            stats=built["stats"], new_human=built["stats"]["human"],
-            new_assistant=built["stats"]["assistant"], summary=built["summary"], validation=checks,
-            follow_up=follow_up, title=result.name or plan.source.title,
-            codex_name="" if result.name_note else result.name)
+        return newest, info, checks, follow_up
 
     # -- durability ----------------------------------------------------------------------
     def _validate_written(self, target: Path, start: int, root: str | None,

@@ -1,12 +1,9 @@
 # ContextBridge
 
-*One workflow. Any AI agent.*
-
-Switch between OpenAI Codex and Claude Code without losing development context, duplicating
-conversations or explaining a project again. ContextBridge is a Windows-first desktop app
-(Python and PySide6) that finds your conversations, tracks how they relate, and moves work
-between the two agents. It also imports their conversations into Google Antigravity Desktop
-and prepares context drafts from Antigravity conversations.
+Find a development conversation, check its latest messages, and continue it in Codex,
+Claude Code or Google Antigravity Desktop. ContextBridge is a Windows-first desktop app
+built with Python and PySide6. It reads local conversation history and keeps a report for
+each transfer.
 
 ![The session browser](docs/screenshots/sessions.png)
 
@@ -30,16 +27,19 @@ To try it without touching your real sessions, point it at copies:
 
 ## A handoff
 
-1. Find a conversation under **Sessions**. Conversations are grouped by project, and rollout
-   revisions and Codex's internal agents are already folded away.
-2. Select **Send to Claude** or **Send to Codex**.
-3. **Review** what state the two sides are in, and pick a transfer type. Anything that would
-   overwrite work is disabled, with the reason beside it. Merging diverged histories is never
-   the default.
-4. **Context**: set the budget and how earlier history is kept. The numbers recalculate as you
-   change them, without writing anything or making a billable call.
-5. **Confirm**, then read the report. **Open in Claude** or **Open in Codex** resumes the
-   session in a terminal, or you can copy the command.
+1. In **Conversations**, search by title, folder, branch or session ID with **Ctrl+F**.
+   Choose a chat to preview the last eight visible messages. **History** shows previous copies
+   and links. **Workspace** checks the current repository. **Details** shows IDs and paths.
+2. Choose a **Send to** button. If a Claude conversation has nothing new to send to its linked
+   Codex thread, **View Codex copy** takes you there.
+3. Review what will be created or updated. Use **Adjust context** to change limits or
+   summaries when available. A merge always requires an explicit choice.
+4. Confirm the destination and select **Start transfer**. The result includes an action to
+   open the destination. Past results are under **Transfers and cleanup → Transfers**.
+
+**Include internal** reveals nested agents and Claude subprocess sessions. ContextBridge uses
+session metadata to recognize them. A short prompt alone never hides a conversation.
+**Include archived** also shows archived sessions. **Reset filters** restores the default view.
 
 A completed transfer moves conversation history, nothing else. The destination agent still
 needs the right code, branch and dependencies, so each handoff reports the repository's branch,
@@ -64,16 +64,23 @@ uv pip install --python "$env:LOCALAPPDATA\AntigravitySDK\.venv\Scripts\python.e
 A native import writes visible user messages, assistant progress and replies, and paired tool
 calls and results locally. Desktop groups historical tool cards under **Worked for…**. Model
 reasoning and attachments are omitted. To turn an old saved Antigravity
-draft into a native conversation, select it under **Imports and cleanup → Transfers**
-and click **Review native import**.
+draft into a native conversation, select it under **Transfers and cleanup → Transfers**
+and click **Review import**.
 
-For the reverse direction, filter **Sessions** by **Antigravity**, select a conversation with
-a local text transcript, and choose **Prepare for Codex** or **Prepare for Claude**.
+To send **from Antigravity**, choose a conversation with a local text transcript and select
+**Send to Codex** or **Send to Claude**. Review the project folder and change it if needed.
+An unavailable or missing project defaults to your home folder. Use **Preview** to check
+the visible messages and **Start transfer** to create a new conversation. The Codex route
+requires the Codex CLI. The Claude route creates a Claude Code transcript and can also add
+a sidebar entry to Claude Desktop.
 
-The draft contains visible user and assistant text. It leaves out tool traffic, attachments,
-and model reasoning, and keeps the most recent text within the selected budget. The default is
-24,000 estimated tokens. Saving records a local draft and report. Pasting and submitting the
-draft yourself starts a new conversation with that context.
+![Sending an Antigravity conversation to Claude](docs/screenshots/antigravity.png)
+
+The copy keeps the title, speakers and full visible text. Tool logs, attachments and model
+reasoning stay in Antigravity. For a shorter text export, choose **Save a text draft instead**
+and optionally change the 24,000-token estimate under **Adjust context**. A draft creates
+a local file only. A previous draft can be revisited under **Transfers and cleanup** to
+create a native copy from the latest source.
 
 Antigravity Desktop history is discovered under `~/.gemini/antigravity`. You can test a copy
 with `--antigravity-home <path>` before the subcommand. Each native import creates a fresh
@@ -88,13 +95,15 @@ The status is always relative to the selected session.
 | Status | Meaning | What you're offered |
 |---|---|---|
 | Not transferred | No recorded link to the other agent | A new session |
-| Imported, unchanged | Neither side moved since the last checkpoint | Nothing to do |
-| Source advanced | This session has work the other side lacks | Add only that work |
-| Destination advanced | The other side has work this one lacks | Send from the other side |
-| Both advanced | They diverged | A separate continuation, or a merge if you choose it |
+| Up to date | Neither side moved since the last checkpoint | View the copy or leave it alone |
+| New work here | This session has work the other side lacks | Add only that work |
+| New work elsewhere | The other side has work this one lacks | Send from the other side |
+| Both changed | They diverged | A separate continuation, or a merge if you choose it |
+| Copy sent | Antigravity history has already been copied | Sending again creates another copy |
+| No transcript | Antigravity has no readable local user messages | Open the conversation in Antigravity and refresh |
 | Destination missing | The linked session is gone | A new session |
 | Source modified | History changed after it was transferred, for example by a revert | A separate continuation |
-| Possible duplicate | Recorded provenance shows this is a copy | Review it under Imports and cleanup |
+| Possible duplicate | Recorded provenance shows this is a copy | Review it under Transfers and cleanup |
 | Ambiguous lineage | Records disagree or the peer changed unexpectedly | Nothing by default; you choose |
 
 Titles and folders never decide any of this. See [how lineage works](docs/ARCHITECTURE.md) and
@@ -110,11 +119,13 @@ contextbridge show 01a1ab29
 contextbridge plan 01a1ab29 --to claude      # preview: no writes, no billable calls
 contextbridge send 01a1ab29 --to claude --yes
 contextbridge send 01a1ab29 --to antigravity --yes  # creates a native conversation
+contextbridge send 3699463f --to codex --yes  # copy an Antigravity conversation
+contextbridge send 3699463f --to claude --strategy context_note --yes  # optional text draft
 contextbridge transfers
 contextbridge duplicates
 ```
 
-## Imports and cleanup
+## Transfers and cleanup
 
 | Tab | What it's for |
 |---|---|
@@ -172,8 +183,9 @@ API. Use it when you mainly want the history searchable.
 
 ## What doesn't carry over
 
-User and assistant turns, tool calls, tool output, timestamps and the working directory all carry
-over. These don't:
+For Codex to Claude, user and assistant turns, tool calls, tool output, timestamps and the
+working directory carry over. Codex's importer flattens tool activity. The Antigravity
+directions are described above. The following stay with the source.
 
 - **Model reasoning.** Codex reasoning records, including any summaries they contain, stay in the
   source rollout. The assistant's visible replies carry over.
@@ -182,13 +194,13 @@ over. These don't:
 
 ## Where things are kept
 
-Each transfer is recorded in more than one place, so losing one record doesn't lose the link:
+For linked Codex and Claude conversations, ContextBridge keeps records in several places.
 
 - **`~/.contextbridge/`** holds the lineage database, reports, backups, handoff files and archived
   sessions.
 - **`~/.claude/codex-imports.json`** lists which Codex thread went to which Claude session, and how
   far. Imports from earlier versions of this tool are recognized from this file.
-- **Each imported transcript** starts with a background note naming its source, and ends with a
+- **Each Codex-to-Claude import** starts with a background note naming its source, and ends with a
   machine-readable provenance record.
 
 Before an existing transcript is changed, a copy goes to `~/.claude/codex-import-backups/`.
@@ -204,6 +216,7 @@ python -m unittest discover -s tests -p "test_*.py"
 | `tests/test_convert.py`, `tests/test_summary.py` | The converter, budgets and summaries |
 | `tests/test_lineage_scenarios.py` | The acceptance scenarios, including Codex to Claude to Codex to Claude, on synthetic homes |
 | `tests/test_maintenance.py` | Import health, removal and restore, bulk import, Claude Desktop rows and account moves |
+| `tests/test_antigravity.py`, `tests/test_antigravity_import.py` | Native copies, draft exports, project matching and recovery |
 | `tests/test_gui.py` | The real window, dialog and pages, driven offscreen. Skipped without PySide6. |
 | `tests/test_cli.py` | The `contextbridge` command line |
 | `tests/test_real_codex.py` | The real `codex app-server` in an isolated `CODEX_HOME`. Set `CONTEXTBRIDGE_REAL_CODEX=1` to run it; it makes no model calls. |

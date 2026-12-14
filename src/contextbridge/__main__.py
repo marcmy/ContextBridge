@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="choose a destination; required for Antigravity sources")
         cmd.add_argument("--strategy", help="a transfer type listed by `plan`")
         cmd.add_argument("--budget", type=int,
-                         help="estimated tokens (400000 for native imports, 24000 for drafts); 0 for none")
+                         help="estimated tokens (400000 by default, 24000 for drafts). Native Antigravity copies use full history")
         cmd.add_argument("--summary", choices=["off", "index", "claude"], default="index")
         cmd.add_argument("--summary-tokens", type=int, default=8000)
         cmd.add_argument("--summary-model", default="sonnet")
@@ -110,6 +110,13 @@ def _print_plan(plan) -> None:
 
 def run_cli(args) -> int:
     bridge = ContextBridge(_roots(args))
+    try:
+        return _run_command(args, bridge)
+    finally:
+        bridge.store.close()
+
+
+def _run_command(args, bridge: ContextBridge) -> int:
     snapshot = bridge.refresh()
     if args.cmd == "sessions":
         rows = [s for s in snapshot.sessions
@@ -134,7 +141,7 @@ def run_cli(args) -> int:
         if s.provider is Provider.ANTIGRAVITY and not args.to:
             sys.exit("Choose --to codex or --to claude for an Antigravity conversation.")
         target = Provider(args.to) if args.to else s.provider.other
-        context_note = Provider.ANTIGRAVITY in (s.provider, target)
+        context_note = args.strategy == "context_note"
         try:
             plan = bridge.plan(s, target, _options(args, context_note=context_note), args.strategy)
             _print_plan(plan)
@@ -161,7 +168,7 @@ def run_cli(args) -> int:
 
 def run_gui(args) -> int:
     try:
-        from PySide6.QtCore import QTimer
+        from PySide6.QtCore import QThreadPool, QTimer
         from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError:
         sys.exit("The desktop app needs PySide6. Run: pip install PySide6-Essentials")
@@ -193,12 +200,15 @@ def run_gui(args) -> int:
                 return
             if args.screenshot:
                 window.grab().save(args.screenshot)
-            code["value"] = 0 if bridge.snapshot is not None else 1
+            code["value"] = 1 if window.refresh_error else 0
             app.quit()
         QTimer.singleShot(200, check)
-        app.exec()
-        return code["value"]
-    return app.exec()
+    try:
+        result = app.exec()
+        return code["value"] if getattr(args, "smoke_test", False) else result
+    finally:
+        QThreadPool.globalInstance().waitForDone()
+        bridge.store.close()
 
 
 def main() -> int:

@@ -99,6 +99,9 @@ class Lineage:
             source = converter.normalize_path(rec.get("source_path"))
             if not thread or not source:
                 continue
+            if Path(source).parent == self.roots.antigravity_stage:
+                # This file only existed as transport. A Claude link would point at a phantom.
+                continue
             stem = Path(source).stem
             if stem in delta_stems:
                 continue    # A delta file stands for the session it was cut from.
@@ -332,17 +335,16 @@ class Lineage:
                            "Automatic transfer is disabled until you choose a continuation.")
         if local.advanced and remote.advanced:
             return verdict(SyncState.BOTH_ADVANCED,
-                           f"Both agents moved on since the last common checkpoint "
-                           f"({local.human} new turn(s) here, {remote.human} in {name}). "
-                           "A separate continuation session is recommended; nothing merges unless you choose it.")
+                           f"Both conversations have new work. New user messages here: {local.human}. "
+                           f"In {name}: {remote.human}. A separate copy keeps both histories intact.")
         if local.advanced:
             return verdict(SyncState.SOURCE_ADVANCED,
-                           f"{local.human} new human turn(s) and {local.assistant} assistant "
-                           f"message(s) here are not in {name} yet.")
+                           f"Ready to send to {name}. New user messages: {local.human}. "
+                           f"New replies: {local.assistant}.")
         if remote.advanced:
             return verdict(SyncState.DEST_ADVANCED,
-                           f"{name} has {remote.human} newer human turn(s) that are not here. "
-                           f"Open that session, or send it back from {name}.")
+                           f"Continue in {name} or send its newer work back here. "
+                           f"New user messages: {remote.human}. New replies: {remote.assistant}.")
         notes = [d.reason for d in (local, remote) if d.reason]
         return verdict(SyncState.UNCHANGED,
                        f"Nothing new on either side since the last transfer to {name}."

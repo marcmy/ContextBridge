@@ -110,7 +110,8 @@ def discover(home: Path | None) -> list[Session]:
     return sessions
 
 
-def transcript(path: Path):
+def visible_steps(path: Path):
+    """Read only public turns, preserving order even when timestamps are identical."""
     with path.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
             try:
@@ -119,12 +120,21 @@ def transcript(path: Path):
                 continue
             if not isinstance(step, dict) or not isinstance(body := step.get("content"), str):
                 continue
+            stamp = step.get("created_at")
+            timestamp = stamp if isinstance(stamp, str) and scan.ms_of_iso(stamp) else ""
             kind = (step.get("type"), step.get("source"))
             if kind == ("USER_INPUT", "USER_EXPLICIT"):
                 requests = _USER_REQUEST.findall(body)
-                yield "user", "\n\n".join(requests) if requests else body
+                if not requests and "<USER_REQUEST>" in body:
+                    continue  # Never pass on a partial wrapper with its private context.
+                yield "user", "\n\n".join(requests) if requests else body, timestamp
             elif kind == ("PLANNER_RESPONSE", "MODEL"):
-                yield "assistant", body
+                yield "assistant", body, timestamp
+
+
+def transcript(path: Path):
+    for role, text, _stamp in visible_steps(path):
+        yield role, text
 
 
 def open_desktop() -> None:

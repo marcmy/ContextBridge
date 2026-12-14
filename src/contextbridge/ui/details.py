@@ -4,13 +4,14 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
+from .. import context_note
 from ..antigravity import open_desktop
-from ..models import Provider, Session
+from ..models import Provider, Session, SyncState
 from ..service import ContextBridge, open_in_terminal, resume_text
 from .theme import colors, provider_color, severity_color
 from .workers import run_task
@@ -35,6 +36,7 @@ def fmt_time(ms: int) -> str:
 
 def label(text: str = "", role: str | None = None, wrap: bool = False, select: bool = False) -> QLabel:
     widget = QLabel(text)
+    widget.setTextFormat(Qt.PlainText)
     if role:
         widget.setProperty("role", role)
     widget.setWordWrap(wrap)
@@ -85,17 +87,24 @@ class LineageView(QWidget):
         self.box.setContentsMargins(0, 8, 0, 8)
         self.box.setSpacing(6)
 
-    def fill(self, current: Session, chain: list[dict]) -> None:
+    def fill(self, current: Session, chain: list[dict], copies: list[dict]) -> None:
         while self.box.count():
             item = self.box.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        if not chain:
+        if not chain and not copies:
             self.box.addWidget(label(
                 "No recorded relationship to another session. A title or folder match is not "
                 "treated as one.", "muted", wrap=True))
             self.box.addStretch(1)
             return
+        for copy in copies:
+            src = Provider(copy["src_provider"]).label
+            dst = Provider(copy["dst_provider"]).label
+            when = copy["started_at"][:16].replace("T", " ")
+            self.box.addWidget(label(f"{src} → {dst}   ·   {when}", wrap=True))
+            self.box.addWidget(label("Separate copy. Later edits stay in their own conversation.",
+                                     "muted", wrap=True))
         for entry in chain:
             link = entry["link"]
             card = QFrame()
@@ -133,6 +142,7 @@ class LineageView(QWidget):
 
 
 class DetailsPanel(QFrame):
+    reveal_requested = Signal(object)
     send_requested = Signal(object, object)     # session, target provider
 
     def __init__(self, bridge: ContextBridge, parent=None):
@@ -140,12 +150,17 @@ class DetailsPanel(QFrame):
         self.bridge = bridge
         self.session: Session | None = None
         self.setProperty("role", "panel")
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(380)
+        self._preview_generation = 0
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.timeout.connect(self._load_preview)
         self.stack = QStackedWidget()
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.stack)
-        empty = label("Select a conversation to see its lineage and state.", "muted")
+        empty = label("Select a conversation to preview its messages and choose where to send it.", "muted", wrap=True)
+        empty.setContentsMargins(24, 0, 24, 0)
         empty.setAlignment(Qt.AlignCenter)
         self.stack.addWidget(empty)
         self.stack.addWidget(self._build())
@@ -153,14 +168,15 @@ class DetailsPanel(QFrame):
     def _build(self) -> QWidget:
         body = QWidget()
         box = QVBoxLayout(body)
-        box.setContentsMargins(16, 14, 16, 12)
-        box.setSpacing(8)
+        box.setContentsMargins(18, 18, 18, 14)
+        box.setSpacing(10)
         self.title = label("", "h2", wrap=True, select=True)
         self.badge = QLabel()
         self.badge.setTextFormat(Qt.RichText)
         self.detail = label("", "muted", wrap=True)
-        box.addWidget(self.title)
+        self.badge.setWordWrap(True)
         box.addWidget(self.badge)
+        box.addWidget(self.title)
         box.addWidget(self.detail)
 
         self.warning_box = QFrame()
@@ -172,16 +188,44 @@ class DetailsPanel(QFrame):
         box.addWidget(self.warning_box)
 
         actions = QHBoxLayout()
-        actions.setSpacing(6)
-        self.send = QPushButton("Send to Claude")
-        self.send.setProperty("role", "primary")
-        self.send.clicked.connect(lambda: self._send(self.primary_target))
+        actions.setSpacing(10)
+        self.send = QPushButton()
         self.send_extra = QPushButton()
+        for button in (self.send, self.send_extra):
+            button.setProperty("role", "destination")
+            button.setAutoDefault(False)
+            actions.addWidget(button, 1)
+        self.send.clicked.connect(self._primary_action)
         self.send_extra.clicked.connect(lambda: self._send(self.secondary_target))
-        actions.addWidget(self.send)
-        actions.addWidget(self.send_extra)
-        actions.addStretch(1)
         box.addLayout(actions)
+
+        self.tabs = QTabWidget()
+        self.preview = QTextBrowser()
+        self.preview.setOpenLinks(False)
+        self.preview.setAccessibleName("Recent visible messages")
+        self.preview.setFrameShape(QFrame.NoFrame)
+        self.tabs.addTab(self.preview, "Messages")
+        self.lineage = LineageView()
+        self.tabs.addTab(scroll(self.lineage), "History")
+        self.workspace_host = QWidget()
+        self.workspace_box = QVBoxLayout(self.workspace_host)
+        self.workspace_box.setContentsMargins(0, 8, 0, 8)
+        self.workspace_facts = FactGrid()
+        self.workspace_notes = label("", "muted", wrap=True)
+        self.workspace_box.addWidget(self.workspace_facts)
+        self.workspace_box.addSpacing(6)
+        self.workspace_box.addWidget(self.workspace_notes)
+        self.workspace_box.addStretch(1)
+        self.tabs.addTab(scroll(self.workspace_host), "Workspace")
+        self.overview = FactGrid()
+        overview_wrap = QWidget()
+        wrap_box = QVBoxLayout(overview_wrap)
+        wrap_box.setContentsMargins(0, 8, 0, 8)
+        wrap_box.addWidget(self.overview)
+        wrap_box.addStretch(1)
+        self.tabs.addTab(scroll(overview_wrap), "Details")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        box.addWidget(self.tabs, 1)
 
         actions = QHBoxLayout()
         actions.setSpacing(6)
@@ -196,39 +240,23 @@ class DetailsPanel(QFrame):
         actions.addStretch(1)
         box.addLayout(actions)
 
-        self.tabs = QTabWidget()
-        self.overview = FactGrid()
-        overview_wrap = QWidget()
-        wrap_box = QVBoxLayout(overview_wrap)
-        wrap_box.setContentsMargins(0, 8, 0, 8)
-        wrap_box.addWidget(self.overview)
-        wrap_box.addStretch(1)
-        self.tabs.addTab(scroll(overview_wrap), "Overview")
-        self.lineage = LineageView()
-        self.tabs.addTab(scroll(self.lineage), "Lineage")
-        self.workspace_host = QWidget()
-        self.workspace_box = QVBoxLayout(self.workspace_host)
-        self.workspace_box.setContentsMargins(0, 8, 0, 8)
-        self.workspace_facts = FactGrid()
-        self.workspace_notes = label("", "muted", wrap=True)
-        self.workspace_box.addWidget(self.workspace_facts)
-        self.workspace_box.addSpacing(6)
-        self.workspace_box.addWidget(self.workspace_notes)
-        self.workspace_box.addStretch(1)
-        self.tabs.addTab(scroll(self.workspace_host), "Workspace")
-        self.tabs.currentChanged.connect(self._tab_changed)
-        box.addWidget(self.tabs, 1)
         return body
 
     def show_session(self, s: Session | None) -> None:
         self.session = s
+        self._preview_generation += 1
+        self._preview_timer.stop()
+        self.preview.clear()
+        self._preview_loaded = False
         if s is None:
             self.stack.setCurrentIndex(0)
             return
         self.stack.setCurrentIndex(1)
         self.title.setText(s.title or "(untitled)")
-        kind = "Imported" if s.imported else "Native"
-        origin = f" · began in {s.origin_provider.label}" if s.origin_provider else ""
+        self.title.setToolTip(s.title)
+        kind = "Imported" if s.imported else "Original"
+        origin = (f" · from {s.origin_provider.label}" if s.origin_provider and
+                  s.origin_provider is not s.provider else "")
         flags = "".join(f" · {f}" for f, on in (("archived", s.archived), ("internal agent", s.internal),
                                                 ("in use", s.active)) if on)
         self.badge.setText(
@@ -246,23 +274,31 @@ class DetailsPanel(QFrame):
         is_antigravity = s.provider is Provider.ANTIGRAVITY
         self.primary_target = Provider.CODEX if is_antigravity else s.provider.other
         self.secondary_target = Provider.CLAUDE if is_antigravity else Provider.ANTIGRAVITY
+        self._view_peer = (s.provider is Provider.CLAUDE
+                           and s.state in (SyncState.UNCHANGED, SyncState.DEST_ADVANCED)
+                           and s.peer_key in self.bridge.snapshot.by_key)
         for button, target in ((self.send, self.primary_target), (self.send_extra, self.secondary_target)):
-            if target is Provider.ANTIGRAVITY:
-                button.setText("Send to Antigravity")
-            else:
-                button.setText(f"Prepare for {target.label}" if is_antigravity else f"Send to {target.label}")
-            button.setEnabled(s.path is not None and not s.lineage_error)
+            button.setText(f"Send to {target.label}")
+            button.setEnabled(s.path is not None and not s.lineage_error and s.state is not SyncState.NO_TRANSCRIPT)
+            button.setToolTip(f"Review the transfer to {target.label}" if button.isEnabled()
+                              else s.lineage_error or "No local transcript is available.")
+        if self._view_peer:
+            self.send.setText("View Codex copy")
+            self.send.setToolTip("Select the linked Codex conversation in this window")
+            self.send.setEnabled(True)
         self.open_here.setText("Open Antigravity" if is_antigravity else f"Resume in {s.provider.label}")
         self.open_here.setToolTip("Open Antigravity Desktop" if is_antigravity else "Resume in a terminal")
         self.copy.setText("Copy session ID" if is_antigravity else "Copy command")
+        self.copy.setAccessibleName(self.copy.text())
         self.copy.setToolTip("Copy this conversation's ID" if is_antigravity else "Copy the resume command")
         self._fill_overview(s)
-        self.lineage.fill(s, self.bridge.lineage_of(s))
+        copies = [t for t in self.bridge.snapshot.transfers if t["status"] == "native_imported"
+                  and s.key in ((t["src_provider"], t["src_id"]), (t["dst_provider"], t["dst_id"]))]
+        self.lineage.fill(s, self.bridge.lineage_of(s), copies)
         self.workspace_facts.fill([("Directory", s.cwd or "(none recorded)")])
         self.workspace_notes.setText("Checking…")
         self._workspace_for = None
-        if self.tabs.currentIndex() == 2:
-            self._load_workspace()
+        self._tab_changed(self.tabs.currentIndex())
 
     def _fill_overview(self, s: Session) -> None:
         rows = [("Session ID", s.session_id), ("Project", s.project or "(none)")]
@@ -297,8 +333,63 @@ class DetailsPanel(QFrame):
             self.overview.grid.itemAtPosition(len(rows) - 1, 1).widget().setToolTip(str(s.path))
 
     def _tab_changed(self, index: int) -> None:
+        if index == 0 and self.session is not None and not self._preview_loaded and self.isVisible():
+            self.preview.setPlainText("Loading messages…" if self.session.path else "No local transcript.")
+            if self.session.path:
+                self._preview_timer.start(150)
         if index == 2 and self.session is not None:
             self._load_workspace()
+
+    def hideEvent(self, event):
+        self._preview_timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._tab_changed(self.tabs.currentIndex())
+
+    def _load_preview(self) -> None:
+        session, generation = self.session, self._preview_generation
+        if not session or self.tabs.currentIndex() != 0 or not self.isVisible():
+            return
+        self._preview_loaded = True
+
+        def read():
+            source = session
+            if source.provider is Provider.CODEX:
+                source = self.bridge.discovery.codex_source_for_preview(source)
+            return context_note.visible_messages(source)[-8:]
+
+        def display(messages):
+            if generation != self._preview_generation:
+                return
+            if not messages:
+                self.preview.setPlainText("No visible messages in this transcript.")
+                return
+            parts = []
+            for role, text in messages:
+                who = "You" if role == "user" else session.provider.label
+                color = colors().muted if role == "user" else provider_color(session.provider.value)
+                excerpt = text.strip()
+                if len(excerpt) > 1500:
+                    excerpt = excerpt[:1500] + "…"
+                content = escape(excerpt).replace("\n", "<br>")
+                parts.append(f'<p><b style="color:{color}">{who}</b><br>{content}</p>')
+            self.preview.setHtml("".join(parts))
+            bar = self.preview.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+        def failed(message, _trace):
+            if generation == self._preview_generation:
+                self.preview.setPlainText(f"Could not read this conversation. {message}")
+
+        run_task(read, on_done=display, on_failed=failed, owner=self)
+
+    def _primary_action(self):
+        if self._view_peer:
+            self.reveal_requested.emit(self.session.peer_key)
+        else:
+            self._send(self.primary_target)
 
     def _load_workspace(self) -> None:
         s = self.session
@@ -346,3 +437,7 @@ class DetailsPanel(QFrame):
             text = (s.session_id if s.provider is Provider.ANTIGRAVITY
                     else resume_text(s.provider, s.session_id, s.cwd))
             QGuiApplication.clipboard().setText(text)
+            self.copy.setText("Copied")
+            QTimer.singleShot(1600, self.copy, lambda: self.copy.setText(
+                "Copy session ID" if s.provider is Provider.ANTIGRAVITY else "Copy command")
+                if self.session is s else None)

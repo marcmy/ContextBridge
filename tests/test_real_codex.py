@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import CLAUDE, CODEX, SandboxCase, converter  # noqa: E402
 from contextbridge.codex_bridge import CodexBridge  # noqa: E402
-from contextbridge.models import SyncState  # noqa: E402
+from contextbridge.models import Provider, Session, SyncState  # noqa: E402
 
 ENABLED = os.environ.get("CONTEXTBRIDGE_REAL_CODEX") == "1" and shutil.which("codex")
 PASTED = ('<pasted_content id="ab12">\nFix the \\*\\*render\\*\\* queue&#x20;now. '
@@ -39,6 +39,30 @@ class TestRealImporter(SandboxCase):
 
     def thread_files(self):
         return list((self.box.codex_home / "sessions").rglob("rollout-*"))
+
+    def test_antigravity_native_copy(self):
+        source = self.box.root / "transcript_full.jsonl"
+        rows = [{"type": "USER_INPUT", "source": "USER_EXPLICIT",
+                 "content": "<USER_REQUEST>Inspect the renderer</USER_REQUEST>"},
+                {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "Profiled it.",
+                 "thinking": "private"},
+                {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "Fixed it."},
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "What next?"}]
+        source.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+        session = Session(Provider.ANTIGRAVITY, "test", path=source, title="Render loop",
+                          cwd=str(self.box.project))
+        report = self.app.execute(self.app.plan(session, CODEX, self.options()))
+        self.assertEqual(report.status, "native_imported")
+        self.assertEqual(self.box.codex_humans(report.dest_id), ["Inspect the renderer", "What next?"])
+        thread = self.read_thread(report.dest_id)
+        self.assertEqual(thread["name"], "Render loop")
+        self.assertEqual(converter.normalize_path(thread["cwd"]), str(self.box.project))
+        data = converter.rollout_bytes(Path(report.dest_path))
+        self.assertIn(b"Profiled it.", data)
+        self.assertIn(b"Fixed it.", data)
+        self.assertNotIn(b"private", data)
+        self.assertFalse(list(self.app.roots.antigravity_stage.glob("*")))
+        self.assertEqual(self.app.refresh().links, [])
 
     def test_imports_exactly_one_session(self):
         self.box.claude_session(("an unrelated session", "ignore it"))

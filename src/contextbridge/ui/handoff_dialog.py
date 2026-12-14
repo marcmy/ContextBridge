@@ -25,7 +25,7 @@ from .workers import run_task
 
 BUDGETS = [("No limit (full history)", None), ("100,000 tokens", 100_000), ("200,000 tokens", 200_000),
            ("400,000 tokens (recommended)", 400_000), ("800,000 tokens", 800_000), ("Custom", -1)]
-STEPS = ["Review", "Context", "Confirm", "Result"]
+STEPS = ["Review", "Confirm", "Result"]
 
 
 def banner(text: str, role: str = "banner-warn") -> QFrame:
@@ -97,12 +97,10 @@ class HandoffDialog(QDialog):
         self.cancel_event = threading.Event()
         self._generation = 0
         self._busy = False
-        heading = f"Prepare for {target.label}" if self.is_antigravity_handoff else f"Send to {target.label}"
-        if self.imports_antigravity:
-            heading = "Send to Antigravity"
+        heading = f"Send to {target.label}"
         self.setWindowTitle(heading)
-        self.setMinimumSize(720, 620)
-        self.resize(780, 680)
+        self.setMinimumSize(680, 510)
+        self.resize(780, 660)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 14)
@@ -162,11 +160,40 @@ class HandoffDialog(QDialog):
         self.state_label.setTextFormat(Qt.RichText)
         self.state_label.setWordWrap(True)
         self.review_box.addWidget(self.state_label)
-        self.review_box.addWidget(label("WHAT TO DO", "section"))
+        self.choice_label = label("TRANSFER", "section")
+        self.review_box.addWidget(self.choice_label)
         self.strategy_host = QVBoxLayout()
         self.strategy_host.setSpacing(6)
         self.review_box.addLayout(self.strategy_host)
-        self.review_box.addWidget(label("BEFORE YOU HAND OFF", "section"))
+        self.summary_panel = QFrame()
+        self.summary_panel.setProperty("role", "card")
+        summary = QVBoxLayout(self.summary_panel)
+        summary.setContentsMargins(14, 12, 14, 12)
+        row = QHBoxLayout()
+        self.review_summary = label("", wrap=True)
+        row.addWidget(self.review_summary, 1)
+        self.customize = QPushButton("Adjust context…")
+        self.customize.clicked.connect(lambda: self._go(1))
+        row.addWidget(self.customize)
+        summary.addLayout(row)
+        self.folder_row = QWidget()
+        folder = QHBoxLayout(self.folder_row)
+        folder.setContentsMargins(0, 0, 0, 0)
+        self.folder = label("", "muted", wrap=True, select=True)
+        folder.addWidget(self.folder, 1)
+        self.change_folder = QPushButton("Change folder…")
+        self.change_folder.clicked.connect(self._choose_folder)
+        folder.addWidget(self.change_folder)
+        self.folder_row.hide()
+        summary.addWidget(self.folder_row)
+        self.desktop = QCheckBox("Show in the Claude Desktop sidebar after reopening Claude")
+        self.desktop.toggled.connect(self._authorization_changed)
+        self.desktop.hide()
+        summary.addWidget(self.desktop)
+        self.summary_panel.hide()
+        self.review_box.addWidget(self.summary_panel)
+        self.notes_heading = label("WORKSPACE", "section")
+        self.review_box.addWidget(self.notes_heading)
         self.review_notes = QVBoxLayout()
         self.review_notes.setSpacing(6)
         self.review_box.addLayout(self.review_notes)
@@ -200,7 +227,7 @@ class HandoffDialog(QDialog):
             self.draft_budget = QSpinBox()
             self.draft_budget.setRange(5000, 400_000)
             self.draft_budget.setSingleStep(1000)
-            self.draft_budget.setSuffix(" estimated tokens")
+            self.draft_budget.setSuffix(" tokens (estimated)")
             self.draft_budget.setValue(DEFAULT_BUDGET)
             self.draft_budget.valueChanged.connect(self._form_changed)
             form.addRow("Context budget", self.draft_budget)
@@ -254,7 +281,8 @@ class HandoffDialog(QDialog):
         self.summary_mode.addItem("AI summary by Claude: uses your Claude account", "claude")
         self.summary_mode.addItem("From a file: a summary you wrote or reviewed", "file")
         self.summary_mode.addItem("Off: only a list of earlier requests", "off")
-        form.addRow(label("Earlier history"), self.summary_mode)
+        self.summary_mode_label = label("Earlier history")
+        form.addRow(self.summary_mode_label, self.summary_mode)
         self.summary_file = QLineEdit()
         self.summary_file.setPlaceholderText("A text file holding the summary")
         self.summary_browse = QPushButton("Choose…")
@@ -268,7 +296,8 @@ class HandoffDialog(QDialog):
         self.summary_tokens.setRange(1000, 30000)
         self.summary_tokens.setSingleStep(1000)
         self.summary_tokens.setSuffix(" tokens")
-        form.addRow(label("History note size"), self.summary_tokens)
+        self.summary_tokens_label = label("History note size")
+        form.addRow(self.summary_tokens_label, self.summary_tokens)
         box.addLayout(form)
 
         self.ai_frame = QFrame()
@@ -296,8 +325,6 @@ class HandoffDialog(QDialog):
         self.ai_authorized = QCheckBox("I authorize this summary and its usage for this transfer")
         ai.addWidget(self.ai_authorized)
         box.addWidget(self.ai_frame)
-        self.desktop = QCheckBox("Also add a row to Claude Desktop's sidebar (quit and reopen it afterwards)")
-        box.addWidget(self.desktop)
         box.addStretch(1)
 
         self.budget.currentIndexChanged.connect(self._form_changed)
@@ -314,7 +341,6 @@ class HandoffDialog(QDialog):
         self.title_prefix.editingFinished.connect(self._form_changed)
         self.summary_file.editingFinished.connect(self._form_changed)
         self.ai_authorized.toggled.connect(self._authorization_changed)
-        self.desktop.toggled.connect(self._authorization_changed)
         return scroll(body)
 
     def _build_confirm(self) -> QWidget:
@@ -360,9 +386,12 @@ class HandoffDialog(QDialog):
         self.pages.setCurrentIndex(index)
         parts = []
         c = colors()
+        active = max(0, index - 1)
         for i, name in enumerate(STEPS):
-            color = c.text if i == index else c.faint
-            weight = 600 if i == index else 400
+            if index == 1 and i == 0:
+                name = "Adjust context"
+            color = c.accent if i == active else c.faint
+            weight = 600 if i == active else 400
             parts.append(f'<span style="color:{color}; font-weight:{weight};">{i + 1}. {name}</span>')
         self.steps.setText('<span style="color:%s;">  ·  </span>'.join(parts) % ((c.faint,) * (len(parts) - 1)))
         self._sync_buttons()
@@ -378,38 +407,45 @@ class HandoffDialog(QDialog):
             self.next_button.setVisible(False)
             self.close_button.setText("Close")
             return
-        self.back_button.setVisible(True)
+        self.back_button.setVisible(index == 2 or (index == 1 and (not plan or not plan.can_execute)))
         self.back_button.setEnabled(index > 0)
         self.next_button.setVisible(True)
         self.close_button.setText("Cancel")
         ready = plan is not None and plan.can_execute and not planning
         if index == 2:
-            if self.imports_antigravity:
-                self.next_button.setText("Start transfer")
-            else:
-                self.next_button.setText("Save context draft" if self.is_antigravity_handoff else "Start transfer")
+            draft = plan is not None and plan.strategy == "context_note"
+            self.next_button.setText("Save draft" if draft else "Start transfer")
             needs_ai = self._ai_applies() and self.options.summary_mode == "claude"
             ready = ready and (not needs_ai or self.options.summary_authorized)
+        elif index == 1:
+            self.next_button.setText("Apply settings")
         else:
-            self.next_button.setText("Next")
+            self.next_button.setText("Preview" if self.is_antigravity_handoff else "Continue")
         self.next_button.setEnabled(ready)
+        self.customize.setEnabled(not planning)
+        self.change_folder.setEnabled(not planning)
 
     def _back(self) -> None:
-        self._go(max(0, self.pages.currentIndex() - 1))
+        self._go(0)
 
     def _next(self) -> None:
         index = self.pages.currentIndex()
         if index == 2:
             self._start_transfer()
+        elif index == 1:
+            self._go(0)
         else:
-            self._go(index + 1)
+            self._go(2)
 
     def _close_clicked(self) -> None:
         if self.pages.currentIndex() == 3 and self.report is None:
             self.cancel_event.set()
             self.result_title.setText("Cancelling after the current step…")
             return
-        self.accept()
+        if self.pages.currentIndex() == 3:
+            self.accept()
+        else:
+            self.reject()
 
     def reject(self) -> None:
         if self.pages.currentIndex() == 3 and self.report is None:
@@ -454,7 +490,7 @@ class HandoffDialog(QDialog):
         self._sync_summary_file()
 
     def _sync_summary_file(self) -> None:
-        shown = self.summary_mode.currentData() == "file"
+        shown = not self.summary_mode.isHidden() and self.summary_mode.currentData() == "file"
         for widget in (self.summary_file_label, self.summary_file, self.summary_browse):
             widget.setVisible(shown)
 
@@ -465,11 +501,20 @@ class HandoffDialog(QDialog):
             self.summary_file.setText(path)
             self._form_changed()
 
+    def _choose_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose a destination project",
+                                                  self.plan.dest_cwd or self.session.cwd)
+        if folder:
+            self.options = replace(self.options, destination_cwd=folder)
+            self._replan()
+
     def _read_form(self) -> HandoffOptions:
         if self.imports_antigravity:
             return self.options
         if self.is_antigravity_handoff:
-            return replace(self.options, context_budget=self.draft_budget.value())
+            draft = self.strategy == "context_note"
+            return replace(self.options, context_budget=self.draft_budget.value() if draft else None,
+                           register_desktop=not draft and self.target is Provider.CLAUDE and self.desktop.isChecked())
         selected = self.budget.currentData()
         budget = self.budget_custom.value() if selected == -1 else selected
         return replace(
@@ -481,15 +526,19 @@ class HandoffDialog(QDialog):
             summary_model=self.ai_model.currentText().strip() or "sonnet",
             summary_max_usd=self.ai_usd.value(), summary_max_calls=self.ai_calls.value(),
             summary_authorized=self.ai_authorized.isChecked() and self.summary_mode.currentData() == "claude",
-            register_desktop=self.desktop.isChecked())
+            register_desktop=not self.desktop.isHidden() and self.desktop.isChecked())
 
     def _form_changed(self, *_args) -> None:
         if not self.is_antigravity_handoff:
-            self.budget_custom.setVisible(self.budget.currentData() == -1)
-            self.ai_frame.setVisible(self.summary_mode.currentData() == "claude")
+            # A changed model or spending limit requires a new confirmation.
+            if self.sender() in (self.ai_model, self.ai_usd, self.ai_calls):
+                self.ai_authorized.setChecked(False)
+            self.budget_custom.setVisible(self.budget.currentData() == -1 and not self.budget.isHidden())
+            self.ai_frame.setVisible(not self.summary_mode.isHidden() and self.summary_mode.currentData() == "claude")
             self._sync_summary_file()
             if self.summary_mode.currentData() != "claude":
                 self.ai_authorized.setChecked(False)
+        self._generation += 1  # Invalidate in-flight results during the debounce interval.
         self.options = self._read_form()
         self.numbers_text.setText(f'<span style="color:{colors().muted};">Recalculating…</span>')
         self._busy = True
@@ -524,6 +573,9 @@ class HandoffDialog(QDialog):
         self.progress_text.setText("")
         self.plan = None
         self.state_label.setText(escape(message))
+        self.numbers_text.setText(escape(message))
+        self.summary_panel.setVisible(not self.is_antigravity_handoff)
+        self.review_summary.setText(message)
         self._sync_buttons()
 
     def _plan_ready(self, generation: int, plan: HandoffPlan) -> None:
@@ -547,47 +599,86 @@ class HandoffDialog(QDialog):
         clear_layout(self.strategy_host)
         for button in self.strategy_group.buttons():
             self.strategy_group.removeButton(button)
+        self.choice_label.setVisible(bool(plan.strategies))
+        single = len(plan.strategies) == 1 and plan.strategy != "none"
         for option in plan.strategies:
-            radio = QRadioButton(option.label + ("  (recommended)" if option.recommended else ""))
-            radio.setProperty("strategy", option.key)
-            radio.setChecked(option.key == plan.strategy)
-            radio.setEnabled(option.enabled)
-            radio.toggled.connect(self._strategy_toggled)
-            self.strategy_group.addButton(radio)
-            self.strategy_host.addWidget(radio)
-            details = option.description
-            if option.caution:
-                details = (details + " " + option.caution).strip()
+            if single:
+                self.strategy_host.addWidget(label(option.label, "h2", wrap=True))
+            else:
+                radio = QRadioButton(option.label + ("  (recommended)" if option.recommended else ""))
+                radio.setProperty("strategy", option.key)
+                radio.setChecked(option.key == plan.strategy)
+                radio.setEnabled(option.enabled)
+                radio.toggled.connect(self._strategy_toggled)
+                self.strategy_group.addButton(radio)
+                self.strategy_host.addWidget(radio)
+            details = " ".join(filter(None, (option.description, option.caution)))
             if details:
-                note = label(details, "faint", wrap=True)
-                note.setContentsMargins(24, 0, 0, 2)
+                note = label(details, "muted", wrap=True)
+                note.setContentsMargins(0 if single else 24, 0, 0, 4)
                 self.strategy_host.addWidget(note)
+
+        sending = plan.strategy != "none"
+        to_claude = self.target is Provider.CLAUDE
+        outbound = plan.strategy == "from_antigravity"
+        self.summary_panel.setVisible(sending)
+        if not sending and plan.strategies:
+            self.choice_label.setText("OPTIONAL ACTIONS")
+        else:
+            self.choice_label.setText("TRANSFER")
+        self.folder_row.setVisible(outbound)
+        self.folder.setText(f"Project folder   {plan.dest_cwd or 'Choose a folder'}")
+        self.desktop.setVisible(to_claude and plan.strategy in ("new_session", "continuation", "from_antigravity"))
+        self.customize.setVisible(plan.strategy == "context_note" or
+                                  (not self.is_antigravity_handoff and
+                                   (to_claude or plan.strategy.startswith("delta"))))
+        summary = [f"User messages  {plan.new_human:,}", f"Replies  {plan.new_assistant:,}"]
+        if plan.estimated_after is not None:
+            summary.append(f"~{plan.estimated_after:,} tokens")
+        if self.imports_antigravity:
+            summary.append(f"Tool calls  {plan.stats.get('tool_call', 0):,}")
+        lines = ["   ·   ".join(summary)]
+        if plan.budget and (plan.budget.get("omitted") or plan.budget.get("trimmed")):
+            lines.append(f"{plan.budget.get('omitted', 0):,} older records omitted, "
+                         f"{plan.budget.get('trimmed', 0):,} shortened.")
+        if plan.summary_note:
+            lines.append(plan.summary_note)
+        self.review_summary.setText("\n".join(lines) if not plan.blocked else "Preview unavailable")
+        if self._ai_applies() and self.options.summary_mode == "claude" and not self.options.summary_authorized:
+            self.review_summary.setText(self.review_summary.text() + "\nOpen Adjust context to authorize the summary.")
+
         clear_layout(self.review_notes)
         if plan.blocked:
             self.review_notes.addWidget(banner(plan.blocked, "banner-danger"))
         for warning in plan.warnings:
             self.review_notes.addWidget(banner(warning))
         ws = plan.workspace
+        notes = []
         if ws and ws.is_repo:
-            line = (f"{ws.root} on {ws.branch} at {ws.head}: {ws.modified} modified, "
-                    f"{ws.staged} staged, {ws.untracked} untracked.")
-            self.review_notes.addWidget(banner(line, "banner-info"))
-        for note in plan.workspace_notes:
-            self.review_notes.addWidget(banner(note, "banner-info"))
+            notes.append(f"{ws.root}   ·   {ws.branch}   ·   {ws.head}")
+        notes.extend(note for note in plan.workspace_notes if not note.startswith("Destination folder:"))
+        if notes:
+            self.review_notes.addWidget(label("\n".join(notes), "muted", wrap=True, select=True))
+        self.notes_heading.setVisible(bool(self.review_notes.count()))
+        self.notes_heading.setText("BEFORE YOU SEND" if plan.blocked or plan.warnings else "WORKSPACE")
         if self.is_antigravity_handoff:
             return
-        self.review_notes.addWidget(banner(
-            "This moves conversation history. Code, branches, dependencies and running processes "
-            "stay where they are, and the destination agent should verify them.", "banner-info"))
-        # Settings that don't apply to this transfer stay out of the way.
-        to_claude = self.target is Provider.CLAUDE
+
+        # Match the settings to what the selected conversion actually reads.
+        full = plan.strategy in ("new_session", "continuation", "replace")
+        history = full or plan.strategy == "delta_import"
         for widget in (self.budget_label, self.budget, self.max_tool_label, self.max_tool):
             widget.setVisible(to_claude or plan.strategy.startswith("delta"))
-        self.budget_custom.setVisible(self.budget.currentData() == -1 and self.budget.isVisibleTo(self))
-        for widget in (self.mode_label, self.mode, self.keep_dev_label, self.keep_dev, self.desktop,
-                       self.title_prefix_label, self.title_prefix, self.group_scratch_label,
-                       self.group_scratch, self.include_banner_label, self.include_banner):
+        self.budget_custom.setVisible(self.budget.currentData() == -1 and not self.budget.isHidden())
+        for widget in (self.mode_label, self.mode, self.title_prefix_label, self.title_prefix,
+                       self.group_scratch_label, self.group_scratch, self.include_banner_label, self.include_banner):
+            widget.setVisible(full)
+        for widget in (self.keep_dev_label, self.keep_dev):
             widget.setVisible(to_claude)
+        for widget in (self.summary_mode_label, self.summary_mode, self.summary_tokens_label, self.summary_tokens):
+            widget.setVisible(history)
+        self.ai_frame.setVisible(history and self.summary_mode.currentData() == "claude")
+        self._sync_summary_file()
 
     def _strategy_toggled(self, checked: bool) -> None:
         if not checked:
@@ -595,6 +686,7 @@ class HandoffDialog(QDialog):
         key = self.sender().property("strategy")
         if self.plan is not None and key != self.plan.strategy:
             self.strategy = key
+            self.options = self._read_form()
             self._replan()
 
     def _fill_numbers(self, plan: HandoffPlan) -> None:
@@ -614,10 +706,9 @@ class HandoffDialog(QDialog):
                 b = plan.budget
                 lines.append(f"Keeps {b.get('retained', 0):,} recent records, omits {b.get('omitted', 0):,}, "
                              f"shortens {b.get('trimmed', 0):,} large blocks.")
-            if plan.summary:
-                lines.append(f"Earlier history covers {plan.summary.get('turns', 0)} human turn(s).")
-            verb = "Includes" if self.is_antigravity_handoff else "Transfers"
-            lines.append(f"{verb} {plan.new_human} human turn(s) and {plan.new_assistant} assistant message(s).")
+            if plan.summary and plan.summary.get("turns"):
+                lines.append(f"Earlier user messages in the history note  {plan.summary['turns']:,}")
+            lines.append(f"User messages  {plan.new_human:,}   ·   Assistant messages  {plan.new_assistant:,}")
             if self.imports_antigravity:
                 lines.append(f"Includes {plan.stats.get('tool_call', 0)} tool call(s) and "
                              f"{plan.stats.get('tool_result', 0)} recorded result(s).")
@@ -630,7 +721,13 @@ class HandoffDialog(QDialog):
         if plan is None:
             return
         if self.is_antigravity_handoff:
-            heading = f"{plan.dest_title}\n\n" if plan.dest_title else ""
+            heading = f"{plan.dest_title}\n" if plan.dest_title else ""
+            if plan.dest_cwd:
+                heading += f"Project folder: {plan.dest_cwd}\n"
+            if self.options.register_desktop:
+                heading += "Add to the Claude Desktop sidebar\n"
+            if heading:
+                heading += "\n"
             self.confirm_text.setPlainText(heading + plan.context_note)
             self._sync_buttons()
             return
@@ -641,11 +738,13 @@ class HandoffDialog(QDialog):
             rows.append(f"<p>{escape(option.description)}</p>")
         rows.append("<ul>")
         rows.append(f"<li>From {plan.source.provider.label} <code>{plan.source.session_id}</code></li>")
-        if plan.dest_id:
+        if plan.dest_id and plan.strategy in ("append", "merge", "replace", "native_refresh", "delta_refresh"):
             rows.append(f"<li>To {plan.target.label} <code>{plan.dest_id}</code></li>")
         else:
             rows.append(f"<li>To a new {plan.target.label} session</li>")
-        if plan.dest_path:
+        if not self.desktop.isHidden() and self.desktop.isChecked():
+            rows.append("<li>Add to the Claude Desktop sidebar</li>")
+        if plan.dest_path and plan.strategy not in ("delta_import", "delta_full"):
             rows.append(f"<li>In <code>{escape(plan.dest_path)}</code></li>")
         if plan.estimated_after is not None:
             rows.append(f"<li>About {plan.estimated_after:,} estimated tokens</li>")
@@ -669,10 +768,12 @@ class HandoffDialog(QDialog):
         plan = self.plan
         if plan is None or not plan.can_execute:
             return
-        self.options = self._read_form()
-        plan.options = self.options
+        self.options = self._read_form()  # Capture the current sidebar choice.
         if not self.is_antigravity_handoff:
+            plan.options = self.options
             save_options(self.options)
+        elif plan.strategy == "from_antigravity":
+            plan.options.register_desktop = self.options.register_desktop
         self._go(3)
         self.result_title.setText("Starting…")
         self.close_button.setText("Cancel")
@@ -700,29 +801,31 @@ class HandoffDialog(QDialog):
         self.close_button.setText("Close")
         titles = {"committed": "Transferred and checked", "cancelled": "Cancelled before writing",
                   "assisted_pending": "One manual step left", "failed": "The transfer did not complete",
-                  "draft_ready": "Draft saved locally", "native_imported": "Imported into Antigravity"}
+                  "draft_ready": "Draft saved locally", "native_imported": f"Imported into {self.target.label}"}
         self.result_title.setText(titles.get(report.status, report.status))
         self.result_text.setMarkdown(report.to_markdown())
         ok = report.status == "committed" and bool(report.dest_id)
         draft = report.status == "draft_ready"
         native = report.status == "native_imported"
-        self.draft_next.setVisible(draft or native)
-        if draft or native:
+        desktop = native and self.imports_antigravity
+        show_tip = bool(report.follow_up) and (draft or native or self.options.register_desktop)
+        self.draft_next.setVisible(show_tip)
+        if show_tip:
             self.draft_next.setText(report.follow_up[0])
         self.open_destination.setVisible(ok or native)
-        self.open_destination.setText(f"Open {self.target.label}" if native else f"Open in {self.target.label}")
-        self.copy_resume.setVisible(ok or draft)
+        self.open_destination.setText(f"Open {self.target.label}" if desktop else f"Open in {self.target.label}")
+        self.copy_resume.setVisible(ok or draft or (native and not desktop))
         self.copy_resume.setText("Copy context draft" if draft else "Copy resume command")
         self.open_report.setVisible(bool(report.report_path))
         self.transfer_finished.emit(report)
 
     def _dest_cwd(self) -> str:
-        return self.session.cwd
+        return (self.plan.dest_cwd if self.plan else "") or self.session.cwd
 
     def _open_destination(self) -> None:
         if self.report:
             try:
-                if self.report.status == "native_imported":
+                if self.report.status == "native_imported" and self.imports_antigravity:
                     open_desktop()
                     return
                 if not self.report.dest_id:
@@ -737,6 +840,7 @@ class HandoffDialog(QDialog):
             self.result_title.setText("Context draft copied")
         elif self.report and self.report.dest_id:
             QGuiApplication.clipboard().setText(resume_text(self.target, self.report.dest_id, self._dest_cwd()))
+            self.copy_resume.setText("Copied")
 
     def _open_report(self) -> None:
         if self.report and self.report.report_path:
