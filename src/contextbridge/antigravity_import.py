@@ -20,7 +20,6 @@ from .antigravity_history import Entry
 from .text_cleanup import conversation_title
 
 _INDEX = "conversation_summaries.db"
-_DESKTOP_VERSION = "2.37.0"
 _USER = 14
 _MODEL = 15
 _GENERIC = 132
@@ -28,8 +27,9 @@ _GENERIC = 132
 
 def _programs() -> tuple[Path, Path]:
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    return (local / "Programs" / "antigravity" / "Antigravity.exe",
-            local / "AntigravitySDK" / ".venv" / "Scripts" / "python.exe")
+    sdk = (Path(sys.executable).with_name("AntigravityWorker.exe") if getattr(sys, "frozen", False)
+           else local / "AntigravitySDK" / ".venv" / "Scripts" / "python.exe")
+    return local / "Programs" / "antigravity" / "Antigravity.exe", sdk
 
 
 def unavailable(home: Path | None) -> str:
@@ -39,6 +39,8 @@ def unavailable(home: Path | None) -> str:
     if not desktop.is_file():
         return "Install Antigravity Desktop before importing."
     if not sdk.is_file():
+        if getattr(sys, "frozen", False):
+            return "Repair the ContextBridge installation to restore its Antigravity worker."
         return "Install Antigravity SDK 0.1.24 in %LOCALAPPDATA%\\AntigravitySDK\\.venv."
     if home is None or not (home / _INDEX).is_file() or not (home / "conversations").is_dir():
         return "Open Antigravity Desktop once to initialize its local conversation store."
@@ -52,18 +54,6 @@ def _closed() -> None:
     )
     if any(row and row[0].casefold() == "antigravity.exe" for row in csv.reader(output.splitlines())):
         raise RuntimeError("Close all Antigravity Desktop windows and quit it before importing.")
-
-
-def _check_version(desktop: Path) -> None:
-    version = subprocess.check_output(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-         "(Get-Item -LiteralPath $env:CONTEXTBRIDGE_DESKTOP_EXE).VersionInfo.FileVersion"],
-        env={**os.environ, "CONTEXTBRIDGE_DESKTOP_EXE": str(desktop)},
-        text=True, errors="replace", timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
-    ).strip()
-    if version != _DESKTOP_VERSION:
-        raise RuntimeError(f"Native import was verified on Antigravity Desktop {_DESKTOP_VERSION}. "
-                           f"This installation reports {version or 'an unknown version'}.")
 
 
 def _varint(value: int) -> bytes:
@@ -164,11 +154,14 @@ def _assign_project(db: sqlite3.Connection, project_id: str) -> None:
 
 
 def _seed(sdk: Path, stage: Path, sid: str, trajectory: bytes, workspace: str) -> Path:
+    command = [str(sdk)]
+    if sdk.name != "AntigravityWorker.exe":
+        command.extend(["-I", str(Path(__file__).with_name("_antigravity_harness.py"))])
     private = stage / "home"
     private.mkdir()
     try:
         result = subprocess.run(
-            [str(sdk), "-I", str(Path(__file__).with_name("_antigravity_harness.py")), str(stage), sid, workspace],
+            [*command, str(stage), sid, workspace],
             input=converter._zstd().compress(trajectory), capture_output=True, timeout=35,
             env={**os.environ, "HOME": str(private), "USERPROFILE": str(private)},
             cwd=workspace or stage, creationflags=subprocess.CREATE_NO_WINDOW,
@@ -204,10 +197,9 @@ def import_conversation(home: Path, history: tuple[Entry, ...],
         raise RuntimeError("A native conversation needs at least one visible user message.")
     try:
         _closed()
-        desktop, sdk = _programs()
-        _check_version(desktop)
     except subprocess.SubprocessError as err:
-        raise RuntimeError("Could not verify that the supported Antigravity Desktop is closed.") from err
+        raise RuntimeError("Could not verify that Antigravity Desktop is closed.") from err
+    _, sdk = _programs()
     sid = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     stamp = _int(1, int(now.timestamp())) + _int(2, now.microsecond * 1000)
