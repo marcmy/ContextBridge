@@ -900,15 +900,8 @@ class HandoffEngine:
 
         outcome.dest_id, outcome.dest_path = sid, str(target)
         outcome.validation = ["Verified the saved messages and their parent chain in Claude Code."]
-        if plan.options.register_desktop:
-            try:
-                card = desktop_register.register(sid, cwd, plan.dest_title, turns=plan.new_human)
-            except (OSError, ValueError) as err:
-                log.warning("Could not register Claude Desktop conversation: %s", err)
-                card = None
-            outcome.follow_up.append("Reopen Claude Desktop to see the new conversation." if card else
-                                     "Saved in Claude Code. No Claude Desktop sidebar entry could be added.")
-        else:
+        _, outcome.follow_up = self._register(plan, sid, cwd, plan.dest_title, plan.new_human)
+        if not outcome.follow_up:
             outcome.follow_up.append("Open in Claude Code to continue the conversation.")
         return outcome
 
@@ -931,7 +924,8 @@ class HandoffEngine:
         if problems:
             self._quarantine(target)
             raise HandoffError(f"The written transcript failed validation: {problems[:3]}")
-        card = self._register(plan, built, target)
+        card, follow_up = self._register(plan, built["conv"].session_id, built["cwd"],
+                                         built["title"], built["conv"].stats["user"])
         ledger = converter.load_ledger()
         ledger[s["id"]] = converter.ledger_entry(s, built, target, card, args)
         converter.save_ledger(ledger)
@@ -942,6 +936,7 @@ class HandoffEngine:
             dst_pos=(str(target), target.stat().st_size, _sha(target)),
             stats=dict(built["conv"].stats), budget=built["budget"], summary=built["summary"],
             new_human=built["conv"].stats["user"], new_assistant=built["conv"].stats["assistant"],
+            follow_up=follow_up,
             validation=["Transcript structure valid; every tool call has its result.",
                         "Parent chain unbroken across all records."], title=built["title"])
 
@@ -1031,15 +1026,27 @@ class HandoffEngine:
             new_human=built["conv"].stats["user"], new_assistant=built["conv"].stats["assistant"],
             validation=["Rebuilt transcript structure valid."], title=built["title"])
 
-    def _register(self, plan: HandoffPlan, built: dict, target: Path):
+    def _register(self, plan: HandoffPlan, sid: str, cwd: str, title: str,
+                  turns: int) -> tuple[Path | None, list[str]]:
+        """The optional sidebar card must not turn a verified transcript into a failed import."""
         if not plan.options.register_desktop:
-            return None
-        s = plan.source.raw
-        return desktop_register.register(
-            built["conv"].session_id, built["cwd"], built["title"], created_ms=converter.ms_of(s["ts"]),
-            turns=built["conv"].stats["user"],
-            provenance={"source": converter.IMPORT_MARK, "codexThreadId": s["id"],
-                        "codexRollout": str(s["path"]), "importToolVersion": converter.TOOL_VERSION})
+            return None, []
+        created_ms = provenance = None
+        if plan.source.provider is CODEX:
+            source = plan.source.raw
+            created_ms = converter.ms_of(source["ts"])
+            provenance = {"source": converter.IMPORT_MARK, "codexThreadId": source["id"],
+                          "codexRollout": str(source["path"]), "importToolVersion": converter.TOOL_VERSION}
+        try:
+            card = desktop_register.register(sid, cwd, title, created_ms=created_ms,
+                                             turns=turns, provenance=provenance)
+        except (OSError, ValueError) as err:
+            log.warning("Could not register Claude Desktop conversation: %s", err)
+            return None, [f"Saved in Claude Code. Could not add a Claude Desktop sidebar entry. {err}"]
+        if card:
+            return card, ["Reopen Claude Desktop to see the new conversation."]
+        return None, ["Saved in Claude Code. No sidebar template was available for the active account. "
+                      "Start a conversation in Claude Desktop before your next import."]
 
     # -- Claude -> Codex -----------------------------------------------------------------
     def _run_native(self, plan: HandoffPlan, sessions: dict, say, cancel) -> _Outcome:

@@ -23,6 +23,7 @@ class MainWindow(QMainWindow):
         self.bridge = bridge
         self.snapshot = Snapshot()
         self._refreshing = False
+        self.refresh_error = ""
         self._refresh_again = False
         self._sized = False
         self._select_after_refresh = None
@@ -193,6 +194,7 @@ class MainWindow(QMainWindow):
                  on_failed=self._refresh_failed, owner=self)
 
     def _refreshed(self, snapshot: Snapshot) -> None:
+        self.refresh_error = ""
         self.snapshot = snapshot
         self._refreshing = False
         self.busy.setVisible(False)
@@ -212,6 +214,7 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def _refresh_failed(self, message: str, _trace: str) -> None:
+        self.refresh_error = message or "Unknown error"
         self._refreshing = False
         self.busy.setVisible(False)
         self.refresh_button.setEnabled(True)

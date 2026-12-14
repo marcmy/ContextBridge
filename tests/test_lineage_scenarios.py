@@ -43,6 +43,14 @@ class TestDiscovery(SandboxCase):
         self.assertEqual(matching[0].revisions, 2)
         self.assertEqual(matching[0].human_turns, 2)
 
+    @patch("contextbridge.desktop_register.register", side_effect=OSError("sidebar unavailable"))
+    def test_sidebar_failure_preserves_a_verified_import(self, _register):
+        thread = self.thread(("Check export", "Done"))
+        report = self.send(CODEX, thread, CLAUDE, register_desktop=True)
+        self.assertEqual(report.status, "committed")
+        self.assertIn("sidebar unavailable", report.follow_up[0])
+        self.assertEqual(self.get(CLAUDE, report.dest_id).state, SyncState.UNCHANGED)
+
     def test_claude_helpers_use_provenance_not_prompt_or_message_count(self):
         prompt = "Reply only: ready"
         real = self.box.claude_session((prompt, "ready"))

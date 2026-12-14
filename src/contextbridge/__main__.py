@@ -110,6 +110,13 @@ def _print_plan(plan) -> None:
 
 def run_cli(args) -> int:
     bridge = ContextBridge(_roots(args))
+    try:
+        return _run_command(args, bridge)
+    finally:
+        bridge.store.close()
+
+
+def _run_command(args, bridge: ContextBridge) -> int:
     snapshot = bridge.refresh()
     if args.cmd == "sessions":
         rows = [s for s in snapshot.sessions
@@ -161,7 +168,7 @@ def run_cli(args) -> int:
 
 def run_gui(args) -> int:
     try:
-        from PySide6.QtCore import QTimer
+        from PySide6.QtCore import QThreadPool, QTimer
         from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError:
         sys.exit("The desktop app needs PySide6. Run: pip install PySide6-Essentials")
@@ -193,12 +200,15 @@ def run_gui(args) -> int:
                 return
             if args.screenshot:
                 window.grab().save(args.screenshot)
-            code["value"] = 0 if bridge.snapshot is not None else 1
+            code["value"] = 1 if window.refresh_error else 0
             app.quit()
         QTimer.singleShot(200, check)
-        app.exec()
-        return code["value"]
-    return app.exec()
+    try:
+        result = app.exec()
+        return code["value"] if getattr(args, "smoke_test", False) else result
+    finally:
+        QThreadPool.globalInstance().waitForDone()
+        bridge.store.close()
 
 
 def main() -> int:

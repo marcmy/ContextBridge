@@ -628,8 +628,7 @@ class HandoffDialog(QDialog):
             self.choice_label.setText("TRANSFER")
         self.folder_row.setVisible(outbound)
         self.folder.setText(f"Project folder   {plan.dest_cwd or 'Choose a folder'}")
-        self.desktop.setVisible(to_claude and plan.strategy in ("new_session", "continuation",
-                                                                "replace", "from_antigravity"))
+        self.desktop.setVisible(to_claude and plan.strategy in ("new_session", "continuation", "from_antigravity"))
         self.customize.setVisible(plan.strategy == "context_note" or
                                   (not self.is_antigravity_handoff and
                                    (to_claude or plan.strategy.startswith("delta"))))
@@ -743,7 +742,7 @@ class HandoffDialog(QDialog):
             rows.append(f"<li>To {plan.target.label} <code>{plan.dest_id}</code></li>")
         else:
             rows.append(f"<li>To a new {plan.target.label} session</li>")
-        if self.options.register_desktop:
+        if not self.desktop.isHidden() and self.desktop.isChecked():
             rows.append("<li>Add to the Claude Desktop sidebar</li>")
         if plan.dest_path and plan.strategy not in ("delta_import", "delta_full"):
             rows.append(f"<li>In <code>{escape(plan.dest_path)}</code></li>")
@@ -769,7 +768,7 @@ class HandoffDialog(QDialog):
         plan = self.plan
         if plan is None or not plan.can_execute:
             return
-        self.options = self._read_form()
+        self.options = self._read_form()  # Capture the current sidebar choice.
         if not self.is_antigravity_handoff:
             plan.options = self.options
             save_options(self.options)
@@ -809,8 +808,9 @@ class HandoffDialog(QDialog):
         draft = report.status == "draft_ready"
         native = report.status == "native_imported"
         desktop = native and self.imports_antigravity
-        self.draft_next.setVisible(draft or native)
-        if draft or native:
+        show_tip = bool(report.follow_up) and (draft or native or self.options.register_desktop)
+        self.draft_next.setVisible(show_tip)
+        if show_tip:
             self.draft_next.setText(report.follow_up[0])
         self.open_destination.setVisible(ok or native)
         self.open_destination.setText(f"Open {self.target.label}" if desktop else f"Open in {self.target.label}")

@@ -91,8 +91,8 @@ def registry_dir(account: str | None = None) -> Path | None:
             if ws_dir.is_dir() and list(ws_dir.glob("local_*.json")):
                 newest = max(p.stat().st_mtime for p in ws_dir.glob("local_*.json"))
                 candidates.append((newest, ws_dir))
-    if not candidates and account:
-        return registry_dir(account="")   # fall back to any account
+    # A new active account may have no template yet. Never look up a different
+    # account or recursively retry the same missing directory.
     if not candidates:
         return None
     return max(candidates)[1]
@@ -102,7 +102,8 @@ def template_entry(reg: Path) -> dict | None:
     entries = sorted(reg.glob("local_*.json"), key=lambda p: p.stat().st_mtime)
     if not entries:
         return None
-    return json.loads(entries[-1].read_text(encoding="utf-8"))
+    template = json.loads(entries[-1].read_text(encoding="utf-8"))
+    return template if isinstance(template, dict) else None
 
 
 def register(cli_session_id: str, cwd: str, title: str, created_ms: int | None = None,

@@ -164,6 +164,16 @@ class TestAntigravity(SandboxCase):
         card = next(row for row in cards if row["cliSessionId"] == report.dest_id)
         self.assertEqual((card["title"], card["cwd"]), ("Renderer", str(dest)))
 
+    def test_new_desktop_account_never_registers_in_an_old_workspace(self):
+        old_card = self.box.desktop_card("previous", "workspace", "existing")
+        self.box.set_active_account("current")
+        source = self.get(ANTIGRAVITY, SESSION_ID)
+        report = self.app.execute(self.app.plan(source, CLAUDE, self.options(register_desktop=True)))
+        self.assertEqual(report.status, "native_imported")
+        self.assertTrue(Path(report.dest_path).is_file())
+        self.assertEqual(list(self.box.desktop_support.rglob("local_*.json")), [old_card])
+        self.assertIn("active account", report.follow_up[0])
+
     def test_missing_user_text_is_blocked(self):
         self.transcript.write_text(json.dumps({"type": "USER_INPUT", "source": "USER_EXPLICIT",
                                                "content": "private<USER_REQUEST>incomplete"}), encoding="utf-8")
