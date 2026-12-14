@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "contextbridge"
 version = "0.1.0"
-description = "One workflow. Any AI agent. Move development conversations between OpenAI Codex and Claude Code."
+description = "Move development conversations between Codex, Claude Code and Google Antigravity Desktop."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }

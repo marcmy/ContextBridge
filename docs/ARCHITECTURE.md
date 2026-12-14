@@ -51,6 +51,21 @@ an import that Codex itself performs.
 | Source advanced | Append | Only turns after the checkpoint, after a backup. Revert-aware: a new rollout revision that keeps the transferred history appends cleanly, and one that dropped it is treated as modified |
 | Both advanced, or source modified | Continuation | A new session that names the one it branches from; the old session is untouched |
 
+### Antigravity copies
+
+Antigravity transfers create independent conversations. They are recorded in the transfer
+history with a destination ID and no sync checkpoint. Sending again creates a separate copy.
+A saved draft has no destination ID. A missing transcript blocks sending.
+
+For outbound copies, the reader selects explicit user requests and visible model responses
+in file order. It discards reasoning, tool logs, wrappers and media. The plan holds these
+messages and rechecks the source file before execution. The Claude writer validates a new
+JSONL parent chain, verifies the bytes on disk and optionally registers a Desktop card.
+For Codex, the same format serves as temporary input under
+`~/.claude/projects/contextbridge-antigravity`. The app checks the completed import marker
+and user turn count in the Codex rollout, then removes that input even on error. Discovery
+and reconciliation ignore this staging folder so it never becomes a linked Claude session.
+
 ### Claude to Codex
 
 Codex's `app-server` supports importing one chosen session. These behaviours were observed on
