@@ -51,7 +51,7 @@ class HandoffReport:
 
     def to_markdown(self) -> str:
         heading = {"committed": "completed", "assisted_pending": "one manual step left",
-                   "draft_ready": "context draft ready", "native_imported": "imported into Antigravity"}.get(
+                   "draft_ready": "context draft ready", "native_imported": f"imported into {self.dest_provider.title()}"}.get(
             self.status, self.status)
         lines = [f"# ContextBridge handoff: {heading}", ""]
         if self.error:

@@ -34,7 +34,8 @@ class BridgeCli(SandboxCase):
         self.assertFalse(list(self.box.claude_home.glob("projects/*/*.jsonl")))
         self.assertIn("committed", self.run_cli("send", thread[:13], "--yes"))
         self.assertEqual(len(list(self.box.claude_home.glob("projects/*/*.jsonl"))), 1)
-        self.assertIn("Imported, unchanged", self.run_cli("sessions"))
+        self.assertIn("Up to date", self.run_cli("sessions"))
+        self.assertEqual({s["state"] for s in json.loads(self.run_cli("sessions", "--json"))}, {"unchanged"})
         self.assertIn("new_session", self.run_cli("transfers"))
         self.assertIn(thread[:13], self.run_cli("show", thread[:13]))
 

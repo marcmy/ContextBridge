@@ -12,6 +12,7 @@ from . import converter
 
 # Bump when scan output changes, so cached results are recomputed.
 SCANNER_VERSION = 3
+CLAUDE_SCANNER_VERSION = 4
 
 _SKIP_TYPES = (b'"type":"api-request', b'"type": "api-request')
 _FINGERPRINT_TURNS = 5
@@ -64,7 +65,7 @@ def scan_claude(path: Path, start: int = 0, since_ts: str = "") -> dict:
         "imported_assistant": 0, "provenance": None, "mark_end": None,
         "native_after_mark": 0, "open_tool_use": False, "fingerprint": "",
         "end": start, "entrypoint": "", "model": "", "native_chain": 0, "native_human": 0,
-        "first_session_id": "",
+        "first_session_id": "", "subprocess": False, "explicit_user": False,
     }
     prompts: list[str] = []
     open_tools: set[str] = set()
@@ -73,6 +74,14 @@ def scan_claude(path: Path, start: int = 0, since_ts: str = "") -> dict:
         kind = rec.get("type")
         # A fork keeps its parent's id on the records it copied.
         info["first_session_id"] = info["first_session_id"] or rec.get("sessionId") or ""
+        if kind == "derived-from" and rec.get("sessionId", path.stem) == path.stem:
+            # Claude Desktop also saves SDK helpers as top-level JSONL files.
+            # Forks and launches use other values of "via".
+            parents = rec.get("sessions")
+            if isinstance(parents, list):
+                info["subprocess"] = any(isinstance(p, dict) and p.get("via") == "subprocess"
+                                         for p in parents)
+            continue
         if kind == "custom-title":
             if rec.get("customTitle"):
                 info["custom_title"] = rec["customTitle"]
@@ -120,6 +129,9 @@ def scan_claude(path: Path, start: int = 0, since_ts: str = "") -> dict:
         said = human_text(rec)
         if said:
             info["human"] += 1
+            origin = rec.get("origin")
+            if rec.get("turnOrigin") == "human" or (isinstance(origin, dict) and origin.get("kind") == "human"):
+                info["explicit_user"] = True
             if len(prompts) < _FINGERPRINT_TURNS:
                 prompts.append(said)
             info["first_human"] = info["first_human"] or said

@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="choose a destination; required for Antigravity sources")
         cmd.add_argument("--strategy", help="a transfer type listed by `plan`")
         cmd.add_argument("--budget", type=int,
-                         help="estimated tokens (400000 for native imports, 24000 for drafts); 0 for none")
+                         help="estimated tokens (400000 by default, 24000 for drafts). Native Antigravity copies use full history")
         cmd.add_argument("--summary", choices=["off", "index", "claude"], default="index")
         cmd.add_argument("--summary-tokens", type=int, default=8000)
         cmd.add_argument("--summary-model", default="sonnet")
@@ -134,7 +134,7 @@ def run_cli(args) -> int:
         if s.provider is Provider.ANTIGRAVITY and not args.to:
             sys.exit("Choose --to codex or --to claude for an Antigravity conversation.")
         target = Provider(args.to) if args.to else s.provider.other
-        context_note = Provider.ANTIGRAVITY in (s.provider, target)
+        context_note = args.strategy == "context_note"
         try:
             plan = bridge.plan(s, target, _options(args, context_note=context_note), args.strategy)
             _print_plan(plan)

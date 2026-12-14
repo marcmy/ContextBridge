@@ -43,6 +43,33 @@ class TestDiscovery(SandboxCase):
         self.assertEqual(matching[0].revisions, 2)
         self.assertEqual(matching[0].human_turns, 2)
 
+    def test_claude_helpers_use_provenance_not_prompt_or_message_count(self):
+        prompt = "Reply only: ready"
+        real = self.box.claude_session((prompt, "ready"))
+
+        def derived(via, text):
+            sid = self.box.claude_session((text, "ready"))
+            path = self.box.find_claude(sid)
+            rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+            for row in rows:
+                row.pop("origin", None)
+                row.update(entrypoint="claude-desktop", turnOrigin="sdk")
+            rows.insert(0, {"type": "derived-from", "sessionId": sid,
+                            "sessions": [{"type": "claude_code_session", "id": real, "via": via}]})
+            path.write_bytes(converter.jsonl_bytes([json.dumps(row) for row in rows]))
+            return sid
+
+        helper = derived("subprocess", "Answer from your context only")
+        launched = derived("launch", prompt)
+        remote = derived("teleport", prompt)
+        snap = self.refresh()
+        self.assertEqual({s.session_id for s in snap.sessions}, {real, launched, remote})
+        self.assertTrue(snap.by_key[("claude", helper)].internal)
+        shown = self.app.refresh(include_internal=True)
+        self.assertIn(helper, {s.session_id for s in shown.sessions})
+        self.box.claude_turn(helper, "Now a person has continued this", "OK")
+        self.assertIn(helper, {s.session_id for s in self.refresh().sessions})
+
     def test_internal_agents_are_hidden_but_known(self):
         visible = self.thread(("a real conversation", "yes"))
         guardian = self.box.codex_rollout(source={"subagent": {"other": "guardian"}})
