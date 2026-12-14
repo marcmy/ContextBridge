@@ -1,0 +1,38 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Build and test Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build tools in a clean environment
+        run: |
+          python -m venv build/venv
+          build/venv/Scripts/python.exe -m pip install -r scripts/windows/requirements.txt
+      - name: Package ContextBridge and the offline worker
+        run: build/venv/Scripts/python.exe scripts/windows/setup.py bdist_msi
+      - name: Install, launch and uninstall
+        run: ./scripts/windows/test-install.ps1 -Python ./build/venv/Scripts/python.exe
+      - name: Upload the MSI directly
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/ContextBridge-Setup-x64.msi
+          archive: false
+          if-no-files-found: error

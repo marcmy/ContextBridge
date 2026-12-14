@@ -1,0 +1,10 @@
+ContextBridge uses the unmodified shared libraries of Qt, PySide6 and
+Shiboken6 from the PySide6-Essentials and shiboken6 6.12.1 wheels.
+These libraries are distributed under the GNU Lesser General Public
+License version 3. See LGPL-3.txt and GPL-3.txt in this directory.
+
+Sources and build instructions
+https://download.qt.io/archive/qt/6.12/6.12.1/
+https://code.qt.io/cgit/pyside/pyside-setup.git/tree/?h=v6.12.1
+
+The libraries can be replaced in the installation's lib directory.

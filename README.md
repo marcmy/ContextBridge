@@ -7,7 +7,22 @@ each transfer.
 
 ![The session browser](docs/screenshots/sessions.png)
 
-## Install and run
+## Install on Windows (x64)
+
+1. Open [Windows installer builds](https://github.com/marcmy/ContextBridge/actions/workflows/windows-installer.yml?query=branch%3Amain) and select the latest successful run. Sign in to GitHub to download **ContextBridge-Setup-x64.msi** under **Artifacts**.
+2. Double-click the MSI, select **Install**, then **Finish**. Open **ContextBridge** from Start next time.
+
+The installer includes Python, the desktop interface and the Antigravity SDK. It installs
+for your Windows account under `%LOCALAPPDATA%\Programs\ContextBridge` and leaves PATH
+unchanged. Install the clients you use separately. Sending to Codex requires the Codex CLI.
+The MSI is unsigned, so Windows may display an unknown publisher warning.
+
+Close ContextBridge and run a newer MSI to update. To remove it, use **Settings → Apps →
+Installed apps**. Your conversations and `~/.contextbridge` history stay in place.
+
+<details>
+<summary>Run from source or use the command line</summary>
+
 
 ```powershell
 python -m venv .venv
@@ -24,6 +39,8 @@ To try it without touching your real sessions, point it at copies:
 ```powershell
 .venv\Scripts\contextbridge --codex-home D:\try\.codex --claude-home D:\try\.claude --app-home D:\try\app gui
 ```
+
+</details>
 
 ## A handoff
 
@@ -53,6 +70,11 @@ conversation in the sidebar. ContextBridge reuses a matching local project by fo
 one for a source project when needed, or lists the import under **Conversations**. It preserves
 the conversation title and cleans chat paste wrappers and formatting escapes from user messages.
 
+The Windows installer already includes the SDK.
+
+<details>
+<summary>SDK setup for source installations</summary>
+
 Native import is verified on Windows with Antigravity Desktop **2.37.0** and Python SDK
 **0.1.24**. Install the SDK in a separate Python 3.12 environment:
 
@@ -60,6 +82,8 @@ Native import is verified on Windows with Antigravity Desktop **2.37.0** and Pyt
 uv venv --python 3.12 "$env:LOCALAPPDATA\AntigravitySDK\.venv"
 uv pip install --python "$env:LOCALAPPDATA\AntigravitySDK\.venv\Scripts\python.exe" "google-antigravity==0.1.24"
 ```
+
+</details>
 
 A native import writes visible user messages, assistant progress and replies, and paired tool
 calls and results locally. Desktop groups historical tool cards under **Worked for…**. Model
@@ -233,3 +257,17 @@ src/contextbridge/maintenance.py   import health, removal, sidebar rows, account
 src/contextbridge/ui/              the PySide6 interface
 docs/ARCHITECTURE.md               lineage model, Codex findings, limitations, verification
 ```
+
+## Build the Windows installer
+
+On Windows x64 with Python 3.12, run these commands from the repository root.
+
+```powershell
+py -3.12 -m venv build/venv
+build/venv/Scripts/python.exe -m pip install -r scripts/windows/requirements.txt
+build/venv/Scripts/python.exe scripts/windows/setup.py bdist_msi
+```
+
+The output is `dist/ContextBridge-Setup-x64.msi`. The Windows installer workflow also
+checks the Start shortcut, opens an isolated profile, verifies a synthetic conversation
+with the bundled offline worker and uninstalls the test copy before uploading the MSI.
