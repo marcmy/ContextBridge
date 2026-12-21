@@ -1,5 +1,5 @@
 # Windows x64, CPython 3.12 (the MSI generator uses msilib)
-cx-Freeze==8.7.4
+cx-Freeze==8.8.0
 setuptools==84.2.1
 Pillow==13.0.0
 PySide6-Essentials==6.12.1
