@@ -1,5 +1,6 @@
 """Build the per-user Windows installer with Python 3.12 x64."""
 import os
+import struct
 import sys
 import tomllib
 from pathlib import Path
@@ -8,7 +9,7 @@ from importlib.metadata import distributions
 
 from cx_Freeze import Executable, bdist_msi, setup
 from cx_Freeze.command._pydialog import PyDialog
-from PIL import Image
+from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
@@ -27,12 +28,28 @@ def make_icon():
     svg = QSvgRenderer(str(ASSETS / "icon.svg"))
     if not svg.isValid():
         raise ValueError("Invalid ContextBridge icon")
-    image = QImage(256, 256, QImage.Format.Format_RGBA8888)
-    image.fill(0)
-    painter = QPainter(image)
-    svg.render(painter)
-    painter.end()
-    Image.frombytes("RGBA", (256, 256), bytes(image.constBits())).save(icon)
+    # Preserve the multi-resolution Windows icon without a separate image library.
+    sizes = (16, 24, 32, 48, 64, 128, 256)
+    entries = []
+    payloads = []
+    offset = 6 + 16 * len(sizes)
+    for size in sizes:
+        image = QImage(size, size, QImage.Format.Format_RGBA8888)
+        image.fill(0)
+        painter = QPainter(image)
+        svg.render(painter)
+        painter.end()
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly) or not image.save(buffer, "PNG"):
+            raise ValueError(f"Failed to render ContextBridge icon at {size}px")
+        payload = bytes(buffer.data())
+        # ICO encodes a dimension of 256 as zero.
+        dimension = size % 256
+        entries.append(struct.pack("<BBBBHHII", dimension, dimension, 0, 0, 1, 32,
+                                   len(payload), offset))
+        payloads.append(payload)
+        offset += len(payload)
+    icon.write_bytes(struct.pack("<HHH", 0, 1, len(sizes)) + b"".join(entries + payloads))
     return str(icon)
 
 
